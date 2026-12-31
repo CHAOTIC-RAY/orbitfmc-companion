@@ -1,10 +1,22 @@
-# Orbit Studio 0.5.0 and Orbit 05
+# Orbit Studio 0.6.0 and Orbit 05
 
 ## Start with the phone
 
-Install Orbit-Studio-0.5.0.apk on Android 12 or later. This updates Orbit Studio 0.4.0 in place. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
+Install Orbit-Studio-0.6.0-5.apk on Android 12 or later. This updates Orbit Studio 0.4.0 or 0.5.0 in place. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
 
 **Watch faces → Create** opens Face Studio. Use a photo or gradient, select a colour and time position, name your design and choose Save ZIP or Send to watch. Open ZIP accepts a trusted compiled watch face (.wfc, .bin or .wfdl) inside one ZIP, up to 32 entries and 4 MiB expanded. Use Orbit-Lagoon.zip as an example. An archive of design assets or source files cannot be uploaded directly. ZIP imports are installed as compiled faces. Editing and preview apply to new designs. The clock in the editor shows 10:09. The watch supplies the live digits. Studio stops for a full watch. Free a custom slot yourself before retrying. No flash is needed for this editor.
+
+## Studio and watch app updates
+
+Open Watch → Settings → Check for updates. Allow notification permission for alerts. Android schedules a network check roughly every 12 hours while alerts are enabled. Choose Update to download the new APK and approve it in the Android installer. If prompted, allow installs from Orbit Studio and tap Update again. Studio checks the package ID, version and signing certificate. Updating Studio does not flash the watch.
+
+Under Apps → Orbit apps → Show apps, connect to the Watch Pro 2 and choose Install or Update next to one app. Refresh checks [GitHub Releases](https://github.com/CHAOTIC-RAY/orbitfmc-companion/releases) and the signed catalog under orbit/apps. The APK includes the eight initial packages for offline use. Release packages can update Home, Music, Vela Nav, Pulse, Loom, Rambler, LiveType or NanoProbe independently. Some are experimental or require their own phone companion. Do not replace an existing app of the same name if you want to keep that version.
+
+### Publishing
+
+The initial release needs a signed APK in dist/ named Orbit-Studio-0.6.0-5.apk. Run python3 orbit/publish.py --verify and then python3 orbit/publish.py --publish in the checked-out repository with authenticated gh and Android build-tools on PATH. The publisher attaches the APK, every listed watch package, the signed catalog and SHA256SUMS.
+
+Enable GitHub Actions for the fork. On a matching main push the Orbit releases workflow takes the previous signed APK as the firmware source. With the original signing credentials configured as ANDROID_KEYSTORE_B64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD, it builds a new APK with an increasing version code. Without them, it carries forward the last signed APK so independent watch app releases can still ship. Never commit signing keys. For a watch update, increment the internal package version, replace its asset and regenerate the signed catalog. Use the existing Orbit signing key to sign the ASCII catalog lines excluding the final newline and signature, using SHA256withRSA. Append a Base64 signature on its own line.
 
 ## Experimental watch build
 
@@ -36,7 +48,7 @@ If the original Android Vela works without manually opening anything, keep it in
 
 ## Keeping up with FMC
 
-Apps and watch faces come from FMC. The Android app loads published watch app pages on launch and checks compatible app versions. Reopen the app to refresh. Future apps can require newer loader or firmware features. Android client changes must be merged and signed separately. This fork disables upstream APK update prompts and Aptabase reporting. The iOS source is unchanged.
+Apps and watch faces come from FMC. The Android app loads published watch app pages on launch and checks compatible app versions. Reopen the app to refresh. Future apps can require newer loader or firmware features. Android client changes must be merged and signed separately. This fork checks its own GitHub releases and disables Aptabase reporting. The iOS source is unchanged.
 
 ## Testing
 

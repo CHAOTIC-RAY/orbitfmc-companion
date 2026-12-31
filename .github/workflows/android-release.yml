@@ -1,53 +1,54 @@
-# A signed APK as a GitHub release on every push to main that touches android/, for AppUpdate (Update.kt) to find:
-# asset fmc-companion-<versionCode>.apk, versionCode = run number + 1 (1 is the local default), so it only grows.
-# Secrets: ANDROID_KEYSTORE_B64 (base64 of the .jks), ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
-name: Android release
-
+name: Orbit releases
 on:
   push:
     branches: [main]
-    paths: [android/**, .github/workflows/android-release.yml]
+    paths: ['android/**', 'orbit/apps/**', 'orbit/publish.py', '.github/workflows/android-release.yml']
   workflow_dispatch:
-
-concurrency: android-release
-
 permissions:
   contents: write
-
+concurrency:
+  group: orbit-publish
+  cancel-in-progress: false
 jobs:
   release:
+    if: github.repository == 'CHAOTIC-RAY/orbitfmc-companion' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      CODE: ${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Signing key
-        working-directory: android
+          java-version: '17'
+      - name: Find the last signed APK and check the bundled firmware
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
-          cat > keystore.properties <<PROPS
-          file=$RUNNER_TEMP/release.jks
-          storePassword=${{ secrets.ANDROID_STORE_PASSWORD }}
-          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
-          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
-          PROPS
-
-      - name: Build
-        working-directory: android
-        run: |
-          echo "CODE=$((CODE + 1))" >> "$GITHUB_ENV"
-          ./gradlew testDebugUnitTest assembleRelease -PversionCode=$((CODE + 1)) -PversionName=0.1.$((CODE + 1))
-
-      - name: Release
+          mkdir -p dist
+          python3 orbit/publish.py --prepare
+      - name: Build Studio if signing is configured
         env:
-          GH_TOKEN: ${{ github.token }}
+          STORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk fmc-companion-$CODE.apk
-          gh release create android-0.1.$CODE fmc-companion-$CODE.apk --title "Android 0.1.$CODE" \
-            --target ${{ github.sha }} --notes "$(git log -1 --format=%s)"
+          set -eu
+          if [ -z "$STORE" ]; then
+            echo "::warning::No signing key. Carrying forward the last signed Studio APK."
+            exit 0
+          fi
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/orbit.jks" android/keystore.properties' EXIT
+          printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/orbit.jks"
+          printf 'file=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/orbit.jks" "$PASSWORD" "$ALIAS" "$KEYPASS" >android/keystore.properties
+          unset STORE PASSWORD KEYPASS ALIAS GH_TOKEN
+          export ORBIT_TEST_IMAGE="$PWD/android/app/src/main/assets/orbit-wp2.bin"
+          code=$(python3 orbit/publish.py --next)
+          (cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -PversionCode="$code" -PversionName="0.6.$code")
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Orbit-Studio-0.6.$code-$code.apk"
+      - name: Publish verified APK and individual watch apps
+        run: |
+          export PATH="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -1):$PATH"
+          python3 orbit/publish.py --publish

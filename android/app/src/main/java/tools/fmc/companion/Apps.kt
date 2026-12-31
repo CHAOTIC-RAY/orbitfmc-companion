@@ -540,6 +540,7 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(50))
             }
             if (!showAll && !editing && query.isBlank()) item { AppsHero(model, loader, all, firmware, connect) }
+            if (!editing && query.isBlank()) item("orbit-releases") { OrbitWatchUpdates(model) }
             // what the apps asked for and nobody answered yet: Allow / Don't Allow right here
             val asks = grants.asks(model)
             if (!showAll && !editing && asks.isNotEmpty()) item("asks") {
@@ -1026,6 +1027,11 @@ private fun CapTile(cap: String) = when (cap) {
 
 /** Store installs and updates: the package over K into the app's own slot, else the first free one. */
 object AppUpdates {
+    internal suspend fun orbit(context: Context, model: AppModel, item: OrbitItem) {
+        if(model.loader==null){model.check().join();return}
+        if(model.loader?.apps?.values?.any { it.name==item.id && it.version>=item.v }==true)return
+        install(context,model,item.id,item.title,null){item.fetch(context)}
+    }
     /** name → 0…1 while installing */
     val progress = androidx.compose.runtime.mutableStateMapOf<String, Double>()
     /** What went wrong, as the dialog says it; [retry]: the store app Try again installs again. */

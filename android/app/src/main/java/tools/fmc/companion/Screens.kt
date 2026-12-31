@@ -812,7 +812,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     var deleteError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     Column {
-        Bar("FMC Companion")
+        Bar("Orbit Studio")
         LazyColumn {
             AppUpdate.available?.let { r ->
                 item {
@@ -921,6 +921,8 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
             }
             item {
                 Section(stringResource(R.string.settings), footer = stringResource(R.string.services_footer)) {
+                    OrbitSettings()
+                    HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.services_switch), Modifier.weight(1f))
                         Switch(model.services, { on -> if (on) startServices() else model.switchServices(false) })

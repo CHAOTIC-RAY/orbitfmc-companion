@@ -16,8 +16,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // CI passes -PversionCode/-PversionName (.github/workflows/android-release.yml): every release counts up
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 4
-        versionName = findProperty("versionName") as String? ?: "0.5.0"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 5
+        versionName = findProperty("versionName") as String? ?: "0.6.0"
     }
 
     // The release key, outside the repo: android/keystore.properties (file, storePassword, keyAlias, keyPassword).
@@ -61,6 +61,7 @@ android {
 
     // the widgets' pictures and their catalog, one copy for both apps
     sourceSets["main"].assets.srcDir("../../ios/App/Widgets")
+    sourceSets["main"].assets.srcDir("../../orbit/apps")
 
     testOptions.unitTests.all {
         // The protocol vectors are shared with iOS, read in place: a changed vector fails both apps.
