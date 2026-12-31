@@ -814,7 +814,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     Column {
         var health by rememberSaveable { mutableStateOf(false) }
         OrbitHeader(health){health=it}
-        if(health) { HealthDashboard(model,nav);return@Column }
+        if(health) { RamblerInbox();return@Column }
         LazyColumn {
             item { DeviceDashboard(model,nav,check,startServices){health=true} }
             AppUpdate.available?.let { r ->

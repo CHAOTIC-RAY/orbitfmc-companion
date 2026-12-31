@@ -6,8 +6,8 @@ class ReleaseTest {
         val d=File("../../orbit/apps")
         val s=d.resolve("Orbit-apps.txt").readText()
         val items=catalog(s)
-        assertEquals(9,items.map{it.id}.toSet().size)
-        assertFails{catalog(s.replace("orbit-home","rogue"))}
+        assertEquals(7,items.map{it.id}.toSet().size)
+        assertFails{catalog(s.replace("orbit-player","rogue"))}
         items.forEach{
             val b=it.verify(d.resolve(it.asset).readBytes())
             b[99]=b[99].inc()

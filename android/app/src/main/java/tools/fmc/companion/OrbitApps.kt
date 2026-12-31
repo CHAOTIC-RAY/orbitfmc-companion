@@ -17,7 +17,7 @@ import java.util.Base64
 import tools.fmc.companion.wire.*
 
 internal data class OrbitItem(val id:String,val v:Long,val asset:String,val size:Int,val digest:String){
-    val title get()=asset.substringBeforeLast('-').replace('-',' ')
+    val title get()=if(id=="vela-nav")"Vela Nav · Ride" else asset.substringBeforeLast('-').replace('-',' ')
     fun verify(bytes:ByteArray):ByteArray{
         require(bytes.size==size && MessageDigest.getInstance("SHA-256").digest(bytes).hex()==digest){"Invalid Orbit download"}
         val h=requireNotNull(parseHeader(bytes))
@@ -81,14 +81,14 @@ fun OrbitWatchUpdates(model:AppModel){
     LaunchedEffect(serial){
         val name="Orbit-apps.txt"
         val base=withContext(Dispatchers.IO){catalog(c.assets.open(name).bufferedReader().use{it.readText()})}
-        entries=base
+        entries=base.filterNot{it.id in setOf("orbit-health","orbit-home")}
         message="Checking GitHub…"
         if(serial>0 || AppUpdate.assets.isEmpty())AppUpdate.check()
         try{
             val fromRelease=AppUpdate.assets[name]
             val raw=catalog(http("GET",RAW+name))
             val release=if(fromRelease==null)emptyList() else catalog(http("GET",fromRelease))
-            entries=(base+raw+release).groupBy{it.id}.values.map{group->group.maxBy{it.v}}
+            entries=(base+raw+release).filterNot{it.id in setOf("orbit-health","orbit-home")}.groupBy{it.id}.values.map{group->group.maxBy{it.v}}
             message=if(fromRelease==null)"Verified GitHub catalog" else "Verified releases and catalog"
         }catch(e:CancellationException){throw e}
         catch(_:Exception){message="Showing the verified packages included in Studio"}
@@ -99,7 +99,7 @@ fun OrbitWatchUpdates(model:AppModel){
             TextButton({expanded=!expanded},Modifier.weight(1f)){Text(if(expanded)"Hide apps" else "Show apps (${entries.size})"+if(pending>0)" · $pending updates" else "")}
             TextButton({serial++}){Text("Refresh")}
         }
-        if(expanded)entries.forEach { item ->
+        if(expanded)entries.filterNot{it.id in setOf("orbit-home","orbit-health")}.forEach { item ->
             val old=loader?.apps?.values?.firstOrNull{it.name==item.id}
             val busy=model.isChecking||model.installing||AppUpdates.progress.isNotEmpty()||AppUpdates.queued.isNotEmpty()
             val action=withBluetooth {scope.launch{AppUpdates.orbit(c,model,item)}}

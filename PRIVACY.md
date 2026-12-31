@@ -1,3 +1,5 @@
+Studio 0.8 adds optional notification-based navigation. Active route text, playback metadata, low-resolution art and locally imported timed text can be shared over Bluetooth with the watch. Android grants broad notification access. Revoke it in Android settings to disable those features. Rambler local sync stores audio and transcripts on this phone until deleted. On-device speech processing needs an installed provider. Sharing exports data to the destination you choose. Daily reminder notifications may be visible on the lock screen or mirrored by another app. Health Connect access was removed.
+
 **Orbit Android fork** — Aptabase reporting is disabled. Studio checks public GitHub releases and the Orbit app catalog during app use and periodically for requested update alerts. GitHub receives standard network request metadata. No watch data or account token is sent with those requests. Orbit firmware selection and checksum verification happen on the phone. The selected image is sent to the watch over Bluetooth only after approval. The original FMC policy follows for reference.
 
 # FMC Companion privacy policy

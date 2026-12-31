@@ -208,6 +208,11 @@ object WidgetsModel {
     private fun set(i: Int, ws: List<CardWidget>) { cards = cards.toMutableList().also { it[i] = Card.Widgets(ws) } }
 
     fun add(card: Card) { cards = cards + card }
+    fun placeApp(slot:Int){
+        require(slot in 0..23)
+        val page=Card.View(format.pageView+slot)
+        cards=cards.filterNot { it is Card.View && it.view-format.pageView in 0..23 } + page
+    }
 
     /** Puts a tile on card [i]; past the last one = a new screen. */
     fun add(w: CardWidget, i: Int, wide: (CardWidget) -> Boolean) {
@@ -509,14 +514,18 @@ private fun ScreenStrip(app: AppModel, tiles: Tiles, add: (Int) -> Unit) {
 private fun NewScreen(tiles: Tiles, side: Dp, add: () -> Unit) {
     val model = tiles.model
     val pages = tiles.catalog?.pages.orEmpty().filter { p -> Card.Mapped(p.key) !in model.cards }
+    val fullPages=if(model.device=="watch_pro_2" && tiles.loader?.figos==false && tiles.loader.stub.version>=54L)
+        tiles.loader.apps.filter{(slot,app)->slot in 0..23 && (app.name=="orbit-player" && app.version>=5L || app.name=="orbit-home" && app.version>=4L)}.keys else emptySet()
+    val replace=model.cards.any{it is Card.View && tiles.pageSlot(it.view)!=null}
     var menu by remember { mutableStateOf(false) }
     val name = stringResource(R.string.widgets_add_screen)
     Box(Modifier.size(side).clip(CircleShape).dashed(Fmc.secondary, side / 2)
-        .clickable(enabled = !model.busy) { if (pages.isEmpty()) add() else menu = true }.semantics { contentDescription = name },
+        .clickable(enabled = !model.busy) { if (pages.isEmpty() && fullPages.isEmpty()) add() else menu = true }.semantics { contentDescription = name },
         contentAlignment = Alignment.Center) {
         Icon(Icons.Default.Add, null, tint = Fmc.secondary)
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text(stringResource(R.string.widgets)) }, { menu = false; add() })
+            fullPages.forEach{slot->DropdownMenuItem({Text((if(replace)"Replace app page · " else "Full page · ")+tiles.appTitle(slot))},{menu=false;model.placeApp(slot)})}
             pages.forEach { p -> DropdownMenuItem({ Text(WidgetCatalog.title(p.name)) }, { menu = false; model.add(Card.Mapped(p.key)) }) }
         }
     }

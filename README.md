@@ -1,10 +1,8 @@
-# Orbit Studio 0.6.0 and Orbit 05
+# Orbit Studio 0.8.0 and Orbit 05
 
-## Start with the phone
+[Setup, limitations and recovery](orbit/SETUP.md)
 
-Install Orbit-Studio-0.6.0-5.apk on Android 12 or later. This updates Orbit Studio 0.4.0 or 0.5.0 in place. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
-
-**Watch faces → Create** opens Face Studio. Use a photo or gradient, select a colour and time position, name your design and choose Save ZIP or Send to watch. Open ZIP accepts a trusted compiled watch face (.wfc, .bin or .wfdl) inside one ZIP, up to 32 entries and 4 MiB expanded. Use Orbit-Lagoon.zip as an example. An archive of design assets or source files cannot be uploaded directly. ZIP imports are installed as compiled faces. Editing and preview apply to new designs. The clock in the editor shows 10:09. The watch supplies the live digits. Studio stops for a full watch. Free a custom slot yourself before retrying. No flash is needed for this editor.
+Install Orbit-Studio-0.8.0-9.apk over the previous signed version. Use Apps for the new watch packages.
 
 ## Studio and watch app updates
 

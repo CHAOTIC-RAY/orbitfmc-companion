@@ -104,6 +104,7 @@ class RpcService : Service() {
     private suspend fun run() {
         val store = SecureStore(this)
         val phone = PhoneServices(this, Grants(this))
+        var retry=3000L
         while (scope.isActive) {
             val link = BleLink(this)
             try {
@@ -121,9 +122,14 @@ class RpcService : Service() {
                 WatchLink.back.tryEmit(Unit)
                 val figos = kLock.withLock { runsFigos(session) }
                 live = session
+                retry=3000L
                 Log.i(TAG, "listening")
                 DevLog.log(this, if (figos) "listening (figOS)" else "listening")
-                listen(session, phone, figos, link.watchId ?: continue)
+                val id=link.watchId ?: continue
+                kotlinx.coroutines.coroutineScope {
+                    val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id) } else null
+                    try { listen(session,phone,figos,id) } finally { ride?.cancel() }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -133,7 +139,7 @@ class RpcService : Service() {
                 live = null
                 link.disconnect()
             }
-            delay(30_000)
+            delay(retry);retry=minOf(retry*2,30000L)
         }
     }
 
@@ -146,19 +152,39 @@ class RpcService : Service() {
         val names = mutableMapOf<Int, String>()
         val push = PushTarget()
         val card = CardSchedule()
+        val recorder=ClipReceiver()
+        val music=Music8()
         val caller = FigosCaller() // figOS's apps have no slots
         val clock = FigosClock()
         while (true) {
             if (!figos) { // figOS takes no PUSH: nothing to refresh
                 runDueJobs(s, phone, push)
-                refreshWeatherCard(s, phone, push, card)
+                if(!quiet(this))refreshWeatherCard(s, phone, push, card)
             } else {
                 tellTime(s, clock)
             }
             val (slot, m) = try {
-                s.recvFrom(60_000)
+                s.recvFrom(20000)
             } catch (_: WireError.Timeout) {
                 kLock.withLock { s.ping() } // registers again (a rebooted watch forgets us) and throws on a dead link
+                continue
+            }
+            if (!figos && m.size==3 && m[0].toInt()==110 && m[1].toInt()==49){Ride.event(slot,m);continue}
+            if(!figos && m.size==4 && m[0].toInt()==77 && m[1].toInt()==56){
+                val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
+                if(pkg=="orbit-player" && Grants(this).of(pkg)["media"]==true && osAllows(this,"media")){
+                    val reply=runCatching{music.reply(this,m)}.getOrNull()
+                    if(reply!=null) kLock.withLock{s.call(Cmd.MSG,byteArrayOf(slot.toByte())+reply,3000)}
+                }
+                continue
+            }
+            if(!figos && m.size>=8 && m[0].toInt()==82 && m[1].toInt()==50) {
+                if(m.size==8) names.remove(slot)
+                val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
+                if(pkg=="rambler"){
+                    val ack=recorder.receive(m){saveRecording(this,it)}
+                    if(ack!=null) kLock.withLock {s.call(Cmd.MSG,byteArrayOf(slot.toByte())+ack,3000)}
+                }
                 continue
             }
             val find = if (slot == SHELL_SLOT) parseFigosFind(m) else null

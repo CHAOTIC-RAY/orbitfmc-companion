@@ -295,6 +295,17 @@ class NotificationWatcher : NotificationListenerService() {
     companion object {
         @Volatile private var live: NotificationWatcher? = null
 
+        internal fun navigation():RideDrive? {
+            val listener=live ?: return null
+            val all=runCatching{listener.activeNotifications}.getOrNull() ?: return null
+            val item=all.filter{n->rideSource(n.packageName,n.notification.category,n.notification.channelId,n.isOngoing)}
+                .maxByOrNull{it.postTime} ?: return null
+            val extras=item.notification.extras
+            val cue=rideCue(extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()) ?:return null
+            return RideDrive(item.packageName,cue)
+        }
+
         /** Newest first, without ongoing ones, group summaries and the companion's own. */
         fun records(context: Context, limit: Int, show: Boolean): List<ByteArray> {
             val s = live ?: throw RpcError(RpcStatus.UNAVAILABLE)

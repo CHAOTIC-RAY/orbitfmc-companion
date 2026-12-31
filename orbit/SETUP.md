@@ -1,23 +1,28 @@
-# Orbit Studio 0.7 for CMF Watch Pro 2
+# Orbit Studio 0.8.0 for CMF Watch Pro 2
 
-Use the signed APK on Android 12 or later. Keep the watch paired. An existing compatible FMC loader and patched firmware are required. No firmware flash is needed for this update. Studio includes the unchanged Orbit 05 firmware for the separate installer. That image stages Music 4 on a fresh install, so use Apps for Music 5.
+Update the signed Studio APK in place on Android 12 or later. Keep the Bluetooth pairing. Use Watch → My devices → Check watch and grant Nearby devices. In Apps → Orbit apps install Music 6, Rambler 4 and Vela Nav 4. Return to Watch and check again. Start the bridge, allow its notification and verify Bridge online. Allow background battery use for Studio if the phone stops it. No firmware change is included. Existing installations of Home and Health are left in place.
 
-## First run
+## Vela Ride
 
-1. Open Watch → My devices → Check watch. Grant Nearby devices. Start bridge and allow the foreground notification. The status should change to Bridge online.
-2. In Apps, update Orbit Music to 5 and install Orbit Health 1. If the loader lists orbit-health, that is the same package.
-3. In My devices, enable Orbit Music. Open Notification access and select Orbit Studio. Android gives this listener access to notification contents as well as media sessions. Skip this permission if you do not want to share that access.
-4. Start a song in Spotify with this phone as the playback device. Headphones connected to this phone are fine. The card should show com.spotify.music and a track. Test pause and resume there before opening Music on the watch. The watch should show Studio and the track. Turn the crown for media volume.
+On Orbit 05 return to the plain clock, with other apps closed. A full app page can occupy the loader even while the clock shows. Remove that page if Ride says another app is running. In My devices → Vela Ride use Test auto-open while stationary. The demo lasts about 20 seconds. Enable Auto-open on watch and Android notification access. Start navigation with Google Maps or Vela on this phone. Disable any second watch sender. Studio reads supported ongoing navigation notifications. It sends short cues, with English turn detection and distance when available. A route preview alone does not count. Closing Vela on the watch suppresses reopen during this drive.
 
-If the card is empty, start actual playback and check access. If another player appears, pause it and resume Spotify. If only the watch fails, check bridge status, version 5 and the media grant. The watch falls back to the stock media link after roughly six seconds without Studio responses. Spotify Connect control of remote speakers depends on Android exposing a controllable session.
+The launcher request needs Orbit 05. A stub version of 54 alone cannot identify this firmware. With ordinary FMC open Vela Nav manually. Keep phone guidance available. A missing notification, sleeping watch, another app or a lost Bluetooth link can interrupt cues.
 
-## Health
+## Music and pages
 
-In Watch → Health, enable Allow watch sync for this watch. Open Orbit Health on the watch. Optionally tap Measure pulse and wait for a reading. Tap Sync with Studio. Only Synced means the phone confirmed storage. The latest sync replaces the previous local snapshot. Clear reading removes it. Disable sync to reject further submissions.
+Enable Orbit Music in My devices. Grant notification access, which allows Android notification contents and media sessions to be read. Start Spotify playback on this phone. Use the watch slider or crown to adjust phone media volume. Cover art from Android is sent as a dim 32 × 32 background. Import a timed LRC file for the current track in Studio to display its lines. Only the last import is retained. The watch font supports printable ASCII. Remote speakers may use a different volume control.
 
-Health Connect is a separate optional read-only source on Android 14+. It needs another app to populate it. Phone records do not confirm watch sync. Sleep shows session duration. The alarm shortcut opens the phone clock.
+By default a single press exits Music and double press toggles playback. Enable Double press to exit Music to require two presses to close the standalone player. The launcher determines the return screen. Swipe back remains available. Under Widgets use + to add or replace one compatible app page. Move it with the screen menu and save. The watch owns button handling on a page.
 
-Keep Nothing X for initial setup, native notification mirroring, sports configuration, automatic health history, and any stock watch features missing here. This build does not import Nothing X history or implement standalone pairing.
+## Rambler
+
+Record locally and tap Sync to phone. Use the local sync button, not the separate FMC cloud option. Keep the app open through confirmation. The watch removes the oldest recording on successful sync. Open Watch → Rambler to play, retry transcription, copy, share or delete. Studio stores the WAV in private app storage and uses Android on-device speech on Android 13+ with an installed language. Export before uninstalling. No word training is required.
+
+## Personalization and reminders
+
+Watch faces → Create → Open ZIP accepts a compiled face or an FMC2 Watch Pro 2 project with a photo at assets/background_photo.png, up to 4 MiB unpacked. Review the converted preview before sending. Project import uses replacement live numerals and the photo. It omits animation, extra layers and AOD styling.
+
+My devices → Reminders & quiet hours sets a daily Android reminder. Allow Nothing X to mirror Studio notifications. Android can delay delivery. Quiet hours pause automatic weather pushes and Ride auto-open. Watch power and wrist wake are unchanged. Keep Nothing X for automatic health sync. Studio has no Health dashboard or Health Connect permissions.
 
 ## Return to stock from Orbit 05
 
