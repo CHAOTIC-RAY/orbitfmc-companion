@@ -18,8 +18,8 @@ internal const val RAW="https://raw.githubusercontent.com/$REPO/main/orbit/apps/
 internal const val GIT="https://github.com/$REPO/releases/download/"
 internal fun prefs(c:Context)=c.getSharedPreferences("orbit-releases",Context.MODE_PRIVATE)
 
-object AppUpdate {
-    data class Release(val code:Int,val name:String,val apk:String)
+internal object AppUpdate {
+    data class Release(val code:Int,val name:String,val apk:String,val patch:StudioPatch?=null)
     var available by mutableStateOf<Release?>(null)
         private set
     var progress by mutableStateOf<Float?>(null)
@@ -42,7 +42,12 @@ object AppUpdate {
         checking=true
         error=null
         try {
-            val list=JSONArray(http("GET","https://api.github.com/repos/$REPO/releases?per_page=30"))
+            val fallback=try{
+                val (code,body)=fetch(UPDATES+"latest.txt",max=512)
+                if(code==200) StudioPatch.parse(body.decodeToString()) else null
+            }catch(e:CancellationException){throw e}catch(_:Exception){null}
+            val list=try{JSONArray(http("GET","https://api.github.com/repos/$REPO/releases?per_page=30"))}
+                catch(e:CancellationException){throw e}catch(e:Exception){if(fallback==null)throw e else JSONArray()}
             val found=linkedMapOf<String,String>()
             for(i in 0 until list.length()){
                 val r=list.getJSONObject(i)
@@ -55,9 +60,12 @@ object AppUpdate {
             }
             assets=found
             available=newest(found.values,BuildConfig.VERSION_CODE)
+            if(fallback!=null && fallback.code>(available?.code?:BuildConfig.VERSION_CODE)){
+                available=Release(fallback.code,fallback.version,UPDATES+fallback.sha+".gz",fallback)
+            }
             status=when {
                 available!=null -> "Studio "+available!!.name+" available"
-                newest(found.values,0)==null -> "No Studio APK published yet"
+                fallback==null && newest(found.values,0)==null -> "No signed Studio build found on GitHub"
                 else -> "Studio "+BuildConfig.VERSION_NAME+" is up to date"
             }
         }catch(e:CancellationException){throw e}
@@ -79,6 +87,13 @@ object AppUpdate {
             val file=withContext(Dispatchers.IO){
                 val dir=File(context.cacheDir,"updates").apply{mkdirs()}
                 val tmp=File(dir,"Studio.apk")
+                if(r.patch!=null){
+                    val (code,bytes)=fetch(r.apk,timeoutMs=45000,max=r.patch.length)
+                    require(code==200){"Could not download Studio update"}
+                    progress=.65f
+                    r.patch.rebuild(bytes,tmp){context.assets.open(it)}
+                    progress=.95f
+                }else{
                 val conn=URL(r.apk).openConnection().apply{connectTimeout=12000;readTimeout=45000}
                 val length=conn.contentLengthLong
                 require(length<=120000000)
@@ -97,6 +112,7 @@ object AppUpdate {
                         }
                         require(length<0||length==count.toLong())
                     }
+                }
                 }
                 val pm=context.packageManager
                 val flags=PackageManager.GET_SIGNING_CERTIFICATES
@@ -153,7 +169,7 @@ class ReleaseJob:JobService(){
                         nm.createNotificationChannel(NotificationChannel("studio","Orbit updates",NotificationManager.IMPORTANCE_DEFAULT))
                         val intent=PendingIntent.getActivity(this@ReleaseJob,0,Intent(this@ReleaseJob,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
                         nm.notify(50831,Notification.Builder(this@ReleaseJob,"studio").setSmallIcon(R.drawable.ic_watch)
-                            .setContentTitle("Orbit Studio "+r.name+" available").setContentText("Open Watch → Settings to install.")
+                            .setContentTitle("Orbit Studio "+r.name+" available").setContentText("Open My Watch → Software Update to install.")
                             .setContentIntent(intent).setAutoCancel(true).build())
                         p.edit().putInt("notified",r.code).apply()
                     }

@@ -1,7 +1,6 @@
 package tools.fmc.companion
 
 import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -9,62 +8,82 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
 
-@Composable internal fun RidePanel(model:AppModel,nav:Nav,start:()->Unit,tick:Long) {
+internal fun displayReady(model:AppModel)=model.loader?.let { l->
+    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=5}
+}==true
+
+@Composable internal fun SharedDisplaySetup(model:AppModel){
+    if(displayReady(model))return
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var note by remember{mutableStateOf("")}
+    var busy by remember{mutableStateOf(false)}
+    val install=withBluetooth{scope.launch{
+        busy=true
+        try {
+            note="Checking watch…"
+            model.check().join()
+            if(!displayReady(model)){
+                val l=checkNotNull(model.loader){"Check the watch connection and patched firmware, then retry."}
+                check(!l.figos){"This watch display needs the FMC loader."}
+                val item=withContext(Dispatchers.IO){
+                    catalog(c.assets.open("Orbit-apps.txt").bufferedReader().use{it.readText()}).single{it.id=="vela-nav"}
+                }
+                note="Sending OrbitRide…"
+                AppUpdates.error=null
+                AppUpdates.orbit(c,model,item)
+                AppUpdates.error?.let{error(it.message)}
+                note="Checking installation…"
+                model.check().join()
+                check(displayReady(model)){"Return to the clock and check the watch again."}
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){note=e.message?:"Setup failed. Try again."}
+        finally{busy=false}
+    }}
+    Text("Calls, music and directions share one watch display. Studio includes it. Return to your watch face before setup.",color=muted)
+    AppUpdates.progress["vela-nav"]?.let{LinearProgressIndicator(progress={it.toFloat()},modifier=Modifier.fillMaxWidth())}
+    if(note.isNotEmpty())Text(note,color=amber)
+    Button(onClick=install,enabled=!busy && !model.installing && !model.isChecking && AppUpdates.progress.isEmpty()){
+        Text(if(busy)"Setting up…" else "Set up watch display")
+    }
+}
+
+@Composable internal fun RidePanel(model:AppModel,start:()->Unit,tick:Long) {
     val c=LocalContext.current
     val prefs=Ride.settings(c)
-    val state=model.loader
-    val id=state?.watchId
-    val v=state?.apps?.values?.find{it.name=="vela-nav"}?.version?:0L
-    val ready=id!=null && v>=4 && !state.figos
-    var enabledId by remember{mutableStateOf(prefs.getString("watch",null))}
-    val enabled=enabledId!=null && (id==null || enabledId==id)
-    val access=osAllows(c,"media")
-    val online=RpcService.connected()
-    var destination by remember{mutableStateOf("")}
-    val available=remember(tick/30000) {
-        (velaPackages+MAPS).filter{c.packageManager.getLaunchIntentForPackage(it)!=null}
-    }
+    val id=model.loader?.watchId
+    val ready=displayReady(model)&&id!=null
+    var choice by remember{mutableStateOf(prefs.getString("watch",null))}
+    val enabled=choice!=null && (id==null || choice==id)
     val test=Ride.testing()
-    val info=when{
-        id==null->"Check watch to see the installed Vela Nav version."
-        !ready->"Install Vela Nav 5 from Apps. Auto-open needs Orbit 05 firmware."
-        !online->"Start the bridge and wait for the watch to connect."
-        test->Ride.message
-        !enabled->"Open Vela Nav automatically when a drive begins."
-        !access->"Allow notification access to detect navigation and read turns."
-        else->Ride.message
-    }
-    Tile("Vela Ride",info,Modifier.fillMaxWidth()){
+    val online=RpcService.connected()
+    Tile("Watch directions",when{
+        !ready->"Phone navigation works independently."
+        !online->"Bridge offline"
+        test||enabled->Ride.message
+        else->"Ready · Orbit 05 required for auto-open"
+    },Modifier.fillMaxWidth()){
+        SharedDisplaySetup(model)
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("Auto-open on watch",Modifier.weight(1f),color=androidx.compose.ui.graphics.Color.White)
+            Text("Auto-open on watch",Modifier.weight(1f))
             Switch(enabled,{on->
-                enabledId=if(on)id else null
-                prefs.edit().putString("watch",enabledId).apply()
-                if(on){Ride.message="Ready for navigation";start()}else Ride.cancelTest()
+                choice=if(on)id else null
+                prefs.edit().putString("watch",choice).apply()
+                if(on){Ride.message="Ready for navigation";if(!online)start()}else Ride.cancelTest()
             },enabled=ready||enabled)
         }
-        if(!ready)TextButton({nav.tab=2}){Text("Watch apps")}
-        if(enabled && !access) TextButton({c.openOrbit(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Notification access")}
         if(ready){
-            Row {
-                TextButton({if(test)Ride.cancelTest() else {Ride.test(requireNotNull(id));if(!online)start()}}){Text(if(test)"Stop test" else "Test auto-open")}
-                if(!online)TextButton(start){Text("Start bridge")}
+            TextButton({if(test)Ride.cancelTest() else {Ride.test(requireNotNull(id));if(!online)start()}}){
+                Text(if(test)"End test" else "Test on watch")
             }
+            if(!online)TextButton(start){Text("Start bridge")}
         }
-        if(enabled){
-            Text("Studio reads ongoing Vela and Google Maps directions locally. Android grants access to all notifications. Turn off Vela’s own watch link to avoid conflicts.",color=muted,style=MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(destination,{destination=it.take(180)},Modifier.fillMaxWidth(),singleLine=true,label={Text("Destination")},colors=OutlinedTextFieldDefaults.colors(unfocusedTextColor=androidx.compose.ui.graphics.Color.White,focusedTextColor=androidx.compose.ui.graphics.Color.White))
-            if(available.isEmpty())Text("Install Vela or Google Maps to calculate routes.",color=muted)
-            available.forEach { pkg->
-                val name=when(pkg){"com.chaoslab.vela"->"Vela Ride";MAPS->"Google Maps";"app.vela"->"Vela";else->"Vela Watch"}
-                TextButton({
-                    val url=if(destination.isBlank())null else Intent(Intent.ACTION_VIEW,Uri.parse("google.navigation:q="+Uri.encode(destination.trim()))).setPackage(pkg)
-                    (url?.takeIf{it.resolveActivity(c.packageManager)!=null}?:c.packageManager.getLaunchIntentForPackage(pkg))?.let{c.openOrbit(it)}
-                }){ Text(if(destination.isBlank())"Open $name" else "Navigate with $name") }
-            }
+        if(enabled && !osAllows(c,"media")){
+            Text("Optional notification access also lets Studio mirror Google Maps and Vela directions.",color=muted)
+            TextButton({c.openOrbit(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Notification access")}
         }
     }
 }

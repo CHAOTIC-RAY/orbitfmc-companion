@@ -56,30 +56,30 @@ import androidx.compose.foundation.Image
 // grouped sections, filled number badges), Zeron adds capsule buttons and status colors.
 
 private val light = lightColorScheme(
-    primary = Color(0xFFFFC700), onPrimary = Color(0xFF1C1C1C), // fmc.tools --color-accent / --color-on-accent
+    primary = Color(0xFFFF9F0A), onPrimary = Color(0xFF1C1C1C), // fmc.tools --color-accent / --color-on-accent
     background = Color(0xFFF2F2F7), onBackground = Color(0xFF18181B),
     surface = Color.White, onSurface = Color(0xFF18181B), surfaceVariant = Color(0xFFE5E5EA),
     onSurfaceVariant = Color(0xFF6B6B70), secondaryContainer = Color(0xFFE9E9EE), onSecondaryContainer = Color(0xFF18181B),
     surfaceContainer = Color.White, error = Color(0xFFDC2626),
 )
 private val dark = darkColorScheme(
-    primary = Color(0xFFFFC700), onPrimary = Color(0xFF131313),
-    background = Color.Black, onBackground = Color(0xFFECECEC),
-    surface = Color(0xFF1C1C1E), onSurface = Color(0xFFECECEC), surfaceVariant = Color(0xFF2C2C2E),
-    onSurfaceVariant = Color(0xFF9A9AA0), secondaryContainer = Color(0xFF2C2C2E), onSecondaryContainer = Color(0xFFECECEC),
+    primary = Color(0xFFFF9F0A), onPrimary = Color(0xFF131313),
+    background = Color.Black, onBackground = Color(0xFFF8F8FA),
+    surface = Color(0xFF1C1C1E), onSurface = Color(0xFFF8F8FA), surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFFABABB1), secondaryContainer = Color(0xFF2C2C2E), onSecondaryContainer = Color(0xFFF8F8FA),
     surfaceContainer = Color(0xFF1C1C1E), error = Color(0xFFF87171),
 )
 
 object Fmc {
-    val success @Composable get() = if (isSystemInDarkTheme()) Color(0xFF34D399) else Color(0xFF15803D)
-    val warning @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFACC15) else Color(0xFFA16207)
+    val success @Composable get() = Color(0xFF34D399)
+    val warning @Composable get() = Color(0xFFFFB340)
     val danger @Composable get() = MaterialTheme.colorScheme.error
     val secondary @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
 fun FmcTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light, content = content)
+    MaterialTheme(colorScheme = dark, content = content)
 
 /** A titled group of rows on a rounded card, like an iOS inset grouped section. */
 @Composable

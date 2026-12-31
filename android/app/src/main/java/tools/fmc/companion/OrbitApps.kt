@@ -17,7 +17,7 @@ import java.util.Base64
 import tools.fmc.companion.wire.*
 
 internal data class OrbitItem(val id:String,val v:Long,val asset:String,val size:Int,val digest:String){
-    val title get()=if(id=="vela-nav")"Vela Nav · Ride" else asset.substringBeforeLast('-').replace('-',' ')
+    val title get()=if(id=="vela-nav")"OrbitRide · Watch" else asset.substringBeforeLast('-').replace('-',' ')
     fun verify(bytes:ByteArray):ByteArray{
         require(bytes.size==size && MessageDigest.getInstance("SHA-256").digest(bytes).hex()==digest){"Invalid Orbit download"}
         val h=requireNotNull(parseHeader(bytes))
@@ -53,7 +53,9 @@ fun OrbitSettings(){
     var enabled by remember {mutableStateOf(prefs(c).getBoolean("enabled",true) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabled())}
     fun set(on:Boolean){enabled=on;prefs(c).edit().putBoolean("enabled",on).apply();ReleaseJob.schedule(c)}
     val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){set(it)}
-    Text("Orbit Studio · "+BuildConfig.VERSION_NAME,style=MaterialTheme.typography.titleMedium)
+    Text("Orbit Studio "+BuildConfig.VERSION_NAME,fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
+    Text("Installed build "+BuildConfig.VERSION_CODE,color=muted)
+    AppUpdate.progress?.let { LinearProgressIndicator(progress={it},modifier=Modifier.fillMaxWidth()) }
     Text(AppUpdate.error?:AppUpdate.status,style=MaterialTheme.typography.bodySmall)
     Row(verticalAlignment=Alignment.CenterVertically){
         Text("Update notifications",Modifier.weight(1f))

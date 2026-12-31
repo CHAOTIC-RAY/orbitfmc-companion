@@ -76,3 +76,7 @@ Questions: open an issue at https://github.com/fmctools/companion/issues.
 ## Orbit Music
 
 With media access enabled, Studio can send track details, low-resolution art and timed text to your watch over Bluetooth. Live lyrics is off by default. Enabling it sends the track title, artist, album when available and duration to LRCLIB over HTTPS to look up timed text. This needs no Spotify credentials. Automatic results stay in memory. A manually imported track is stored locally.
+
+## OrbitRide
+
+The optional Ride tab uses Android geocoding for place searches. Map requests send visible tile coordinates to tile.openstreetmap.org. Routes send origin, destination, an optional stop and travel mode to routing.openstreetmap.de. The services may see your IP address. Route planning uses GPS. Starting guidance requests foreground location updates until the ride ends. Active guidance uses location locally and can send turn text and distances to your connected watch. Bookmarks and the latest planned route are kept on the phone. Use Unsave and Clear route history in Ride to remove them. Cached map images remain in the Android app cache. No GPS track log is recorded.

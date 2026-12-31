@@ -44,7 +44,7 @@ private class RideWatch:Link {
     var running=255
     var wakes=0
     val packets=mutableListOf<ByteArray>()
-    val header=java.io.File("../../orbit/apps/Orbit-VelaNav-5.wp2app").readBytes().copyOf(64)
+    val header=java.io.File("../../orbit/apps/Orbit-VelaNav-6.wp2app").readBytes().copyOf(64)
     suspend fun session()=KSession.open(this,secret).first
     override fun onNotify(handler:(String,ByteArray)->Unit){reply=handler}
     override suspend fun write(uuid:String,data:ByteArray){

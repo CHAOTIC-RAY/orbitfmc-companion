@@ -59,13 +59,6 @@ internal val red=Color(0xffff393e)
     LaunchedEffect(Unit){while(true){delay(2000);t=System.currentTimeMillis()}}
     return t
 }
-@Composable fun OrbitHeader(health:Boolean,select:(Boolean)->Unit){
-    Row(Modifier.fillMaxWidth().background(Color.Black).padding(16.dp,14.dp),horizontalArrangement=Arrangement.spacedBy(20.dp)){
-        listOf("My devices","Rambler").forEachIndexed{i,s->
-            Text(s,Modifier.clickable{select(i==1)},color=if(health==(i==1))Color.White else muted,fontFamily=FontFamily.Serif,fontSize=23.sp)
-        }
-    }
-}
 @Composable internal fun Tile(label:String,detail:String,mod:Modifier=Modifier,click:(()->Unit)?=null,body:@Composable ColumnScope.()->Unit={}){
     Column(mod.background(panel,RoundedCornerShape(24.dp)).then(if(click!=null)Modifier.clickable(onClick=click) else Modifier).padding(17.dp)){
         Text(label,color=Color.White,fontSize=17.sp)
@@ -76,26 +69,7 @@ internal val red=Color(0xffff393e)
 internal fun Context.openOrbit(i:Intent){
     runCatching{startActivity(i)}.onFailure{android.widget.Toast.makeText(this,"No compatible app found",0).show()}
 }
-@Composable private fun Dial(t:Long){
-    val time=Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault())
-    Canvas(Modifier.size(175.dp,223.dp)){
-        val r=size.width*.46f
-        val metal=Brush.linearGradient(listOf(Color.DarkGray,Color.LightGray,Color.White,Color.Gray,Color.DarkGray))
-        drawRoundRect(metal,Offset(center.x-r*.61f,0f),Size(r*1.22f,size.height),CornerRadius(18f))
-        drawCircle(metal,r)
-        drawCircle(Color.Black,r*.86f)
-        fun point(i:Float,d:Float):Offset {
-            val a=i*Math.PI/30
-            return center+Offset(kotlin.math.sin(a).toFloat(),-kotlin.math.cos(a).toFloat())*(r*d)
-        }
-        for(i in 0..59) drawLine(if(i%5==0)Color.White else Color.Gray,point(i.toFloat(),.79f),point(i.toFloat(),if(i%5==0).7f else .76f),r*.012f)
-        drawLine(Color.White,center,point(time.hour*5+time.minute/12f,.44f),r*.07f,StrokeCap.Round)
-        drawLine(Color.White,center,point(time.minute.toFloat(),.66f),r*.047f,StrokeCap.Round)
-        drawLine(red,center,point(time.second.toFloat(),.74f),r*.018f)
-        drawCircle(red,r*.04f)
-    }
-}
-@Composable fun DeviceDashboard(model:AppModel,nav:Nav,check:()->Unit,start:()->Unit,health:()->Unit){
+@Composable fun DeviceDashboard(model:AppModel,nav:Nav,start:()->Unit,page:String){
     val c=LocalContext.current
     val t=Tick()
     val prefs=c.device()
@@ -106,19 +80,14 @@ internal fun Context.openOrbit(i:Intent){
     val enabled=Grants(c).of("orbit-player")["media"]==true
     val session=if(access && enabled)orbitSession(c) else null
     val playing=session?.playbackState?.state==PlaybackState.STATE_PLAYING
-    Column(Modifier.fillMaxWidth().background(Color.Black).padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Dial(t)
-        Text(prefs.getString("name",null)?:"CMF Watch Pro 2",color=Color.White,fontFamily=FontFamily.Serif,fontSize=21.sp)
-        Text((if(RpcService.connected())"Bridge online" else "Bridge offline")+(if(b>=0)"  ·  $b% at last sync" else ""),color=muted)
-        Row{
-            TextButton(check){Text("Check watch")}
-            if(!model.services)TextButton(start){Text("Start bridge")}
-        }
-        DirectPair(model,start)
-        WatchCalls(prefs.getString("name",null),t,model,start)
-        RidePanel(model,nav,start,t)
-        SchedulePanel()
-        Tile("Orbit Music",when{
+    Column(Modifier.fillMaxWidth().padding(16.dp)){
+        when(page){
+        "Direct pairing" -> DirectPair(model,start)
+        "Watch calls" -> WatchCalls(prefs.getString("name",null),t,model,start)
+
+        "Reminders & quiet hours" -> SchedulePanel()
+        "Software Update" -> Section { OrbitSettings() }
+        "Orbit Music" -> Tile("Orbit Music",when{
             !enabled->"Enable playback and volume control for Orbit Music 7."
             !access->"Android notification access lets Studio see notifications and control media."
             session==null->"No media session. Play a song in Spotify on this phone."
@@ -129,6 +98,7 @@ internal fun Context.openOrbit(i:Intent){
                 TextButton({if(playing)session.transportControls.pause() else session.transportControls.play()}){Text(if(playing)"Pause" else "Play")}
                 TextButton({session.transportControls.skipToNext()}){Text("Next")}
             }
+            SharedDisplaySetup(model)
             if(enabled)MusicOptions(c,session,t,model)
             if(enabled && !access)TextButton({c.openOrbit(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Notification access")}
             Row {
@@ -136,14 +106,7 @@ internal fun Context.openOrbit(i:Intent){
                 TextButton({c.openOrbit(c.packageManager.getLaunchIntentForPackage("com.spotify.music")?:Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://open.spotify.com")))}){Text("Spotify")}
             }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Tile("Dial gallery","Faces & ZIP",Modifier.weight(1f),{nav.tab=0})
-            Tile("Apps","Install & update",Modifier.weight(1f),{nav.tab=2})
-        }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Tile("Rambler","Recordings",Modifier.weight(1f),health)
-            Tile("Widgets","Edit layout",Modifier.weight(1f),{nav.widgets=true})
+        else -> Unit
         }
     }
 }
-

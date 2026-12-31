@@ -78,7 +78,7 @@ internal object Ride {
     fun settings(c:Context)=c.getSharedPreferences("ride",0)
     private fun drive(c:Context,id:String,now:Long):RideDrive? {
         if(!quiet(c) && settings(c).getString("watch",null)==id){
-            val current=NotificationWatcher.navigation()
+            val current=RouteSession.drive ?: NotificationWatcher.navigation()
             if(current!=null){cancelTest();return current}
         }
         if(testId!=id || now>=until)return null
@@ -145,17 +145,17 @@ internal object Ride {
                     val (running,flags)=s.ping()
                     if(running==255){
                         if(slot>=0){dismissed=true;slot=-1}
-                        if(dismissed){message="Closed on watch · Open Vela Nav to resume";return@withLock}
+                        if(dismissed){message="Closed on watch · Open OrbitRide to resume";return@withLock}
                         if(now<retryAt)return@withLock
-                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and Vela Nav 5";return@withLock}
+                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 5";return@withLock}
                         attempts++
                         retryAt=now+5000
                         val reply=s.call(Cmd.PING,"VELA/START/1".toByteArray(),3000)
                         message=when(reply.singleOrNull()?.toInt()){
                             Status.OK.code ->"Start sent · Waiting for watch"
-                            Status.NO_APP.code ->"Install Vela Nav 5 in Apps"
+                            Status.NO_APP.code ->"Install OrbitRide 5 in Apps"
                             Status.BUSY.code ->"Watch busy · Return to the clock"
-                            else ->"Auto-open requires Orbit 05 · Open Vela Nav manually"
+                            else ->"Auto-open requires Orbit 05 · Open OrbitRide manually"
                         }
                         return@withLock
                     }
@@ -164,7 +164,7 @@ internal object Ride {
                         val info=s.call(Cmd.INFO,byteArrayOf(running.toByte()),3000)
                         val header=if(info.size>1 && info.u8(0)==0)parseHeader(info.copyOfRange(1,info.size))else null
                         if(header?.name!="vela-nav"){message="Another app is open · Return to clock";return@withLock}
-                        if(header.version<(if(route.ring!=null || route.music)5L else 4L)){message="Update Vela Nav to v5 in Apps";return@withLock}
+                        if(header.version<(if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v5 in Apps";return@withLock}
                         slot=running;shownAt=0;requested=true
                     }
                     val packets=if(route.music)listOf("M8Y".toByteArray()) else route.ring?.let{listOf(byteArrayOf(67,56)+it)} ?: route.cue.frames(seq,route.demo)

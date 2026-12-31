@@ -153,6 +153,7 @@ import tools.fmc.companion.wire.FaceVerdict
 /** Where the app is: a tab, and a face or the sign-in page on top of it. */
 class Nav {
     var tab by mutableStateOf(1)
+    var watchPage by mutableStateOf("")
     /** The catalog's pages over its grid: face ids, "user:<id>" for an author. */
     val pages = mutableStateListOf<String>()
     var face: String?
@@ -173,7 +174,7 @@ class Nav {
     var figosLink by mutableStateOf(false)
 
     /** Back to the tab's root. */
-    fun root() { pages.clear(); signingIn = false; apps.clear(); developer = false; firmware = false; rescue = false; widgets = false }
+    fun root() { watchPage=""; pages.clear(); signingIn = false; apps.clear(); developer = false; firmware = false; rescue = false; widgets = false }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -199,18 +200,7 @@ fun App(model: AppModel, nav: Nav) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                NavigationBarItem(nav.tab == 0, { nav.tab = 0; nav.root() },
-                    icon = { Icon(Icons.Default.Home, null) }, label = { Text(stringResource(R.string.watch_faces)) })
-                val pending = liveGrants().asks(model).size
-                NavigationBarItem(nav.tab == 2, { nav.tab = 2; nav.root() }, label = { Text(stringResource(R.string.apps)) }, icon = {
-                    BadgedBox({ if (pending > 0) androidx.compose.material3.Badge { Text("$pending") } }) {
-                        Icon(painterResource(R.drawable.ic_apps), null, Modifier.size(24.dp))
-                    }
-                })
-                NavigationBarItem(nav.tab == 1, { nav.tab = 1; nav.root() },
-                    icon = { Icon(painterResource(R.drawable.ic_watch), null, Modifier.size(24.dp)) }, label = { Text(stringResource(R.string.watch)) })
-            }
+            StudioDock(nav,liveGrants().asks(model).size)
         },
     ) { pad ->
         Column(Modifier.padding(pad)) {
@@ -224,6 +214,7 @@ fun App(model: AppModel, nav: Nav) {
                 nav.face?.startsWith("user:") == true -> "author:${nav.face}"
                 nav.face != null -> "face:${nav.face}"
                 nav.tab == 0 -> if (model.runsFigos) "figosFaces" else "catalog"
+                nav.tab == 3 -> "ride"
                 nav.tab == 2 -> "apps"
                 else -> "watch"
             }
@@ -240,6 +231,7 @@ fun App(model: AppModel, nav: Nav) {
                     // figOS takes its own faces, which are apps, and none of the catalog's
                     nav.tab == 0 && model.runsFigos -> FigosFacesScreen(model) { nav.app = it }
                     nav.tab == 0 -> CatalogScreen(model) { nav.face = it }
+                    nav.tab == 3 -> RideScreen(model)
                     nav.tab == 2 -> AppsScreen(model, firmware = { nav.firmware = true }) { nav.app = it }
                     else -> WatchScreen(model, nav) { nav.signingIn = true }
                 }
@@ -251,7 +243,7 @@ fun App(model: AppModel, nav: Nav) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Bar(title: String, back: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) = TopAppBar(
-    title = { Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+    title = { Text(title, fontSize = if(back==null) 29.sp else 19.sp, fontWeight = FontWeight.Bold, maxLines=1, overflow=TextOverflow.Ellipsis) },
     navigationIcon = { back?.let { IconButton(it) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } } },
     actions = actions,
     windowInsets = WindowInsets(0),
@@ -309,7 +301,7 @@ fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
     } }
     LaunchedEffect(nearEnd, shown.size) { if (nearEnd) model.more() }
     Column {
-        Bar(if (showMine) stringResource(R.string.my_watch_faces) else if (signedIn && shelf == 1) stringResource(R.string.liked) else stringResource(R.string.watch_faces)) {
+        Bar(if (showMine) stringResource(R.string.my_watch_faces) else if (signedIn && shelf == 1) stringResource(R.string.liked) else "Face Gallery") {
             androidx.compose.material3.TextButton(onClick = { studio = true }) { Text("Create") }
             Box {
                 IconButton({ sorting = true }) { Icon(painterResource(R.drawable.ic_sort), stringResource(R.string.sort)) }
@@ -335,8 +327,9 @@ fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
                                 }
                             }
                         }
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                            placeholder = { Text(stringResource(R.string.search_placeholder)) }, leadingIcon = { Icon(Icons.Default.Search, null) })
+                        StudioSearch(query,"Search watch faces"){query=it}
+                        if(q.isEmpty() && (!signedIn || shelf==0) && shown.isNotEmpty())
+                            GalleryFeature(shown,sort,open){sort=it}
                     }
                 }
                 if (shown.isEmpty()) {
@@ -366,7 +359,7 @@ fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
 fun FaceCard(model: AppModel, face: Watchface, open: () -> Unit) =
     Surface(Modifier.clickable(onClick = open), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FacePreview(face.thumbURL, Modifier.fillMaxWidth().padding(bottom = 2.dp))
+            FacePreview(face.thumbURL, Modifier.fillMaxWidth().padding(5.dp).border(3.dp,Color(0xff444448),CircleShape).padding(4.dp))
             Text(face.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!face.published) Text(stringResource(R.string.draft), style = MaterialTheme.typography.bodySmall, color = Fmc.secondary)
             else face.author?.let { author ->
@@ -463,7 +456,7 @@ fun DialPicture(model: AppModel, slot: DialSlot, modifier: Modifier = Modifier) 
 @Composable
 private fun FaceLetter(text: String, modifier: Modifier) =
     Box(modifier.aspectRatio(1f).clip(CircleShape).background(Color.Black), contentAlignment = Alignment.Center) {
-        Text(text, color = Color(0xFFFFC700), fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = Color(0xFFFF9F0A), fontSize = 26.sp, fontWeight = FontWeight.Bold)
     }
 
 /** A figOS face's round picture: the store's for an app, a bundled shot of figOS's simulator for figOS's own, else its
@@ -593,9 +586,9 @@ fun DialTile(model: AppModel, slot: DialSlot, modifier: Modifier = Modifier, act
 
 @Composable
 private fun FaceTile(name: String, active: Boolean, modifier: Modifier = Modifier, picture: @Composable (Modifier) -> Unit) {
-    Column(modifier.width(88.dp), horizontalAlignment = Alignment.CenterHorizontally,
+    Column(modifier.width(104.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val ring = if (active) Modifier.border(2.5.dp, Color(0xFFFFC700), CircleShape) else Modifier
+        val ring = if (active) Modifier.border(2.5.dp, Color(0xFFFF9F0A), CircleShape) else Modifier
         Box(ring.padding(3.dp)) { picture(Modifier.fillMaxWidth()) }
         Text(name, style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -693,13 +686,17 @@ fun FaceScreen(model: AppModel, id: String, author: (String) -> Unit = {}, back:
                     item {
                         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            // the switch sits in the square's free bottom corner, off the dial, as on fmc.tools
-                            Box(Modifier.widthIn(max = 240.dp).fillMaxWidth()) {
-                                FacePreview(f.previewURL, Modifier.fillMaxWidth(), image = if (showAod) aod else null)
-                                if (aod != null) AodSwitch(showAod, Modifier.align(Alignment.BottomEnd)) { showAod = !showAod }
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
+                                Box(Modifier.weight(1f)){
+                                    FacePreview(f.previewURL,Modifier.fillMaxWidth().border(4.dp,Color(0xff424247),CircleShape).padding(5.dp),image=if(showAod)aod else null)
+                                    if(aod!=null)AodSwitch(showAod,Modifier.align(Alignment.BottomEnd)){showAod=!showAod}
+                                }
+                                Column(Modifier.weight(1.12f),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                                    Text(f.name,fontSize=21.sp,fontWeight=FontWeight.Bold)
+                                    if(progress==null)androidx.compose.material3.Button(onClick={install()},enabled=!installed && f.binURL!=null,
+                                        contentPadding=PaddingValues(14.dp,8.dp)){Text(if(installed)stringResource(R.string.installed) else "Add to Watch")}
+                                }
                             }
-                            Text(f.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center)
                             f.otherDevice?.let { other ->
                                 Text(stringResource(R.string.made_for_other, other), color = Fmc.warning,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -711,9 +708,6 @@ fun FaceScreen(model: AppModel, id: String, author: (String) -> Unit = {}, back:
                                 Text(stringResource(R.string.installing))
                                 LinearProgressIndicator({ p }, Modifier.fillMaxWidth().padding(horizontal = 20.dp))
                             } else {
-                                PrimaryButton(if (installed) stringResource(R.string.installed) else stringResource(R.string.install), !installed && f.binURL != null) {
-                                    install()
-                                }
                                 if (installed && compressed > 0) {
                                     Text(pluralStringResource(R.plurals.fit_note, compressed, compressed),
                                         style = MaterialTheme.typography.bodySmall, color = Fmc.secondary, textAlign = TextAlign.Center)
@@ -812,11 +806,39 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     var deleteError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     Column {
-        var health by rememberSaveable { mutableStateOf(false) }
-        OrbitHeader(health){health=it}
-        if(health) { RamblerInbox();return@Column }
-        LazyColumn {
-            item { DeviceDashboard(model,nav,check,startServices){health=true} }
+        LaunchedEffect(Unit){if(model.phase is Phase.Idle)check()}
+        val page=nav.watchPage
+        var search by rememberSaveable { mutableStateOf("") }
+        val watchList=rememberLazyListState()
+        if(page.isNotEmpty()){
+            BackHandler{nav.watchPage=""}
+            Bar(page,{nav.watchPage=""})
+            if(page=="Rambler") RamblerInbox()
+            else LazyColumn { item { DeviceDashboard(model,nav,startServices,page) } }
+            return@Column
+        }
+        LazyColumn(state=watchList) {
+            item {
+                Column(Modifier.padding(16.dp,10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("My Watch",Modifier.weight(1f),fontSize=32.sp,fontWeight=FontWeight.Bold)
+                        TextButton({nav.watchPage="Direct pairing"}){Text("Pair watch")}
+                    }
+                    StudioSearch(search,"Search controls"){search=it}
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text(context.getSharedPreferences("orbit-device",0).getString("name",null)?:"CMF Watch Pro 2",fontWeight=FontWeight.SemiBold)
+                            Tick()
+                            val online=RpcService.connected()
+                            val prefs=context.getSharedPreferences("orbit-device",0)
+                            val battery=context.getSharedPreferences("orbit-readings-"+prefs.getString("id",""),0).getInt("battery",-1)
+                            Text((if(online)"Bridge online" else "Bridge offline")+(if(battery>=0)" · $battery% last sync" else ""),fontSize=13.sp,color=if(online)Fmc.success else muted)
+                        }
+                        TextButton(if(model.services)check else startServices){Text(if(model.services)"Check watch" else "Start bridge")}
+                    }
+                }
+            }
+            if(search.isNotBlank())item { WatchLinks(search){if(it=="Widgets")nav.widgets=true else if(it=="OrbitRide")nav.tab=3 else nav.watchPage=it} }
             AppUpdate.available?.let { r ->
                 item {
                     Section(footer = AppUpdate.error) {
@@ -834,11 +856,18 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
                     }
                 }
             }
-            item {
-                Section(footer = stringResource(R.string.watch_footer)) {
-                    WatchStatus(model) { check() }
-                    // the watch is usually there: read it on opening, as the Apps tab does
-                    LaunchedEffect(Unit) { if (model.phase is Phase.Idle) check() }
+            if(!model.runsFigos && model.phase !is Phase.Checked && search.isBlank())item {
+                val saved=remember(model.facesRead){facesOnWatch(context)}
+                Column(Modifier.padding(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("My Faces",Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.Bold)
+                        TextButton({nav.tab=0}){Text("Gallery  ›")}
+                    }
+                    if(saved.faces.isEmpty())Text("Connect your watch to see installed faces.",color=muted,fontSize=14.sp)
+                    else {
+                        FaceRow(saved.faces,{it.index}){slot->DialTile(model,slot,Modifier.clickable{check()},slot.id==saved.active)}
+                        Text("Last synced · Tap a face to reconnect",color=muted,fontSize=13.sp)
+                    }
                 }
             }
             // figOS has faces of its own: the same row, from its console
@@ -882,7 +911,8 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
                 }
                 val on = remember(model.facesRead) { facesOnWatch(context) }
                 LaunchedEffect(on.faces.map { it.id }) { model.resolveDials(on.faces.map { it.id }) }
-                Section(on.count?.let { stringResource(R.string.watch_faces_count, it) } ?: stringResource(R.string.watch_faces)) {
+                Column(Modifier.padding(horizontal=16.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically){Text("My Faces",Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.Bold);TextButton({nav.tab=0}){Text("Gallery  ›")}}
                     val faces = on.faces
                     // as Nothing X and fmc.tools show them: the round previews in the watch's own order. An FMC face,
                     // from here or fmc.tools, is dialId(record id) and has its catalog preview.
@@ -894,6 +924,14 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
                     if (reading) Text(stringResource(R.string.reading_watch), color = Fmc.secondary)
                     else if (faces.isEmpty()) Text(stringResource(R.string.connect_to_see_faces), color = Fmc.secondary)
                     readError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            if(search.isBlank())item { WatchLinks(""){if(it=="Widgets")nav.widgets=true else if(it=="OrbitRide")nav.tab=3 else nav.watchPage=it} }
+            item {
+                Section(footer = stringResource(R.string.watch_footer)) {
+                    WatchStatus(model) { check() }
+                    // the watch is usually there: read it on opening, as the Apps tab does
+
                 }
             }
             item {
@@ -924,7 +962,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
             }
             item {
                 Section(stringResource(R.string.settings), footer = stringResource(R.string.services_footer)) {
-                    OrbitSettings()
+                    NavRow("Software Update",BuildConfig.VERSION_NAME,onClick={nav.watchPage="Software Update"}){IconTile(Icons.Default.Build,Color.Gray)}
                     HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.services_switch), Modifier.weight(1f))

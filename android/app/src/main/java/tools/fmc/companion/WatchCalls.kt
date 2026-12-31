@@ -66,8 +66,8 @@ internal fun callMatch(watch:String?,name:String?,classic:Boolean):Boolean {
                 if(value && !model.services)start()
             },enabled=ready||on)
         }
-        if(!ready)Text("Check watch and install Vela Nav 5 for the optional call screen.",color=muted)
-        if(on || expanded)Text("Orbit 05 uses the Vela screen for incoming calls. Answer and decline require notification access and compatible English phone buttons. Only enable on a trusted watch. Call audio uses Android Bluetooth.",color=muted)
+        if(!ready)SharedDisplaySetup(model)
+        if(on || expanded)Text("Orbit 05 opens the shared watch display for incoming calls. Answer and decline require notification access and compatible English phone buttons. Only enable on a trusted watch. Call audio uses Android Bluetooth.",color=muted)
         if(on && !osAllows(c,"media"))TextButton({c.openOrbit(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Notification access")}
         if(expanded)Text("Enable Bluetooth calls on the watch. In Android Bluetooth, select the matching watch for calls, approve pairing and enable Phone calls. Test with an incoming call. Use the watch Phone app to dial.",color=muted)
         Row{

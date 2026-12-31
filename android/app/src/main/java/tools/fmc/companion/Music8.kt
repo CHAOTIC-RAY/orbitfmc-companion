@@ -117,7 +117,7 @@ internal class Music8(scope:CoroutineScope) {
         Text("Open Now Playing",Modifier.weight(1f))
         Switch(auto!=null && (auto==id || id==null),{auto=if(it)id else null;p.edit().putString("auto",auto).apply()},enabled=ready||auto!=null)
     }
-    Text("From the clock on Orbit 05 with Vela Nav 5 installed. Check watch after updating.",color=muted)
+    Text("Automatic opening requires Orbit 05 and the shared watch display.",color=muted)
     var key by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
     var note by remember{mutableStateOf("")}
     val scope=rememberCoroutineScope()

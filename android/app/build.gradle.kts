@@ -16,8 +16,8 @@ android {
         minSdk = 31
         targetSdk = 36
         // CI passes -PversionCode/-PversionName (.github/workflows/android-release.yml): every release counts up
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 10
-        versionName = findProperty("versionName") as String? ?: "0.8.1"
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 12
+        versionName = findProperty("versionName") as String? ?: "0.9.0"
     }
 
     // The release key, outside the repo: android/keystore.properties (file, storePassword, keyAlias, keyPassword).
@@ -52,6 +52,7 @@ android {
     // per-app language in system settings, from the values-* folders
     androidResources {
         generateLocaleConfig = true
+        noCompress += "bin"
     }
 
     buildFeatures {

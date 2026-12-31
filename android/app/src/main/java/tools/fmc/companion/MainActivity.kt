@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
 
     /** A link to a face opens it. */
     private fun handle(intent: Intent) {
+        if(intent.getBooleanExtra("orbitRide",false)){nav.root();nav.tab=3;return}
         intent.dataString?.let(FaceLink::watchface)?.let {
             nav.tab = 0
             if (model.runsFigos) {

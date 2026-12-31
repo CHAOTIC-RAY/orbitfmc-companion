@@ -1,18 +1,23 @@
-# Orbit Studio 0.8.1 and Orbit 05
+# Orbit Studio 0.9.0 and Orbit 05
 
 [Setup, limitations and recovery](orbit/SETUP.md)
 
-Install Orbit-Studio-0.8.1-10.apk over the previous signed version. Use Watch → My devices → Direct pairing to pair the watch from Studio. Use Apps for the watch packages.
+Install Orbit-Studio-0.9.0-12.apk over the previous signed version. Use My Watch → Direct pairing to pair the watch from Studio. Use Apps for the watch packages.
 
 ## Studio and watch app updates
 
-Open Watch → Settings → Check for updates. Allow notification permission for alerts. Android schedules a network check roughly every 12 hours while alerts are enabled. Choose Update to download the new APK and approve it in the Android installer. If prompted, allow installs from Orbit Studio and tap Update again. Studio checks the package ID, version and signing certificate. Updating Studio does not flash the watch.
+Open My Watch → Software Update → Check for updates. Allow notification permission for alerts. Android schedules a network check roughly every 12 hours while alerts are enabled. Choose Update to download the new APK and approve it in the Android installer. If prompted, allow installs from Orbit Studio and tap Update again. Studio checks the package ID, version and signing certificate. Updating Studio does not flash the watch.
 
-Under Apps → Orbit apps → Show apps, connect to the Watch Pro 2 and choose Install or Update next to one app. Refresh checks [GitHub Releases](https://github.com/CHAOTIC-RAY/orbitfmc-companion/releases) and the signed catalog under orbit/apps. The APK includes the eight initial packages for offline use. Release packages can update Home, Music, Vela Nav, Pulse, Loom, Rambler, LiveType or NanoProbe independently. Some are experimental or require their own phone companion. Do not replace an existing app of the same name if you want to keep that version.
+Under Apps → Orbit apps → Show apps, connect to the Watch Pro 2 and choose Install or Update next to one app. Refresh checks [GitHub Releases](https://github.com/CHAOTIC-RAY/orbitfmc-companion/releases) and the signed catalog under orbit/apps. The APK includes seven packages for offline use. Release packages can update Music, OrbitRide, Pulse, Loom, Rambler, LiveType or NanoProbe independently. Some are experimental or require their own phone companion. Do not replace an existing app of the same name if you want to keep that version.
+
+The Ride tab supports phone GPS and watch guidance without another navigation APK. See [OrbitRide setup](orbit/SETUP.md#orbitride).
 
 ### Publishing
 
-The initial release needs a signed APK in dist/ named Orbit-Studio-0.6.0-5.apk. Run python3 orbit/publish.py --verify and then python3 orbit/publish.py --publish in the checked-out repository with authenticated gh and Android build-tools on PATH. The publisher attaches the APK, every listed watch package, the signed catalog and SHA256SUMS.
+Studio 0.9.0 also checks orbit/studio/latest.txt. Run `python3 orbit/studio_patch.py` from the repository root with the verified signed APK in dist and Android build tools on PATH. Commit the generated .gz file and latest.txt together. The patch reuses unchanged firmware from the installed Studio APK. Android package, signer and version checks still apply. Use a full APK for different firmware assets and to upgrade older clients without this update channel.
+
+
+The initial release needs a signed APK in dist/ named Orbit-Studio-0.9.0-12.apk. Run python3 orbit/publish.py --verify and then python3 orbit/publish.py --publish in the checked-out repository with authenticated gh and Android build-tools on PATH. The publisher attaches the APK, every listed watch package, the signed catalog and SHA256SUMS.
 
 Enable GitHub Actions for the fork. On a matching main push the Orbit releases workflow takes the previous signed APK as the firmware source. With the original signing credentials configured as ANDROID_KEYSTORE_B64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD, it builds a new APK with an increasing version code. Without them, it carries forward the last signed APK so independent watch app releases can still ship. Never commit signing keys. For a watch update, increment the internal package version, replace its asset and regenerate the signed catalog. Use the existing Orbit signing key to sign the ASCII catalog lines excluding the final newline and signature, using SHA256withRSA. Append a Base64 signature on its own line.
 
