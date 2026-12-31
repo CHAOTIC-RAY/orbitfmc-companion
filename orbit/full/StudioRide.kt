@@ -19,7 +19,7 @@ object StudioRide {
     @Volatile internal var drive:RideDrive?=null
     @Volatile private var sequence=0L
     fun stop(){drive=null}
-    fun publish(label:String,turn:Int,meters:Int,imperial:Boolean,frames:(Int)->List<ByteArray>){
+    fun publish(label:String,turn:Int,meters:Int,imperial:Boolean,frames:suspend (Int,Boolean)->List<ByteArray>){
         if(drive==null)sequence++
         drive=RideDrive("orbitride-$sequence",RideCue(label,turn,meters.coerceIn(0,65535),imperial),nativeFrames=frames)
     }

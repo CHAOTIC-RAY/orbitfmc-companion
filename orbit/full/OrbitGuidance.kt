@@ -1,32 +1,68 @@
 package app.vela
 
-import app.vela.core.nav.NavSession
-import app.vela.device.DeviceNavFrame
-import app.vela.device.watch.WatchDrive
-import app.vela.device.watch.WatchNav
+// merge.py inserts the pinned Vela WatchService imports and map helpers here.
+// UPSTREAM_IMPORTS
+import app.vela.device.watch.*
 import tools.fmc.companion.StudioRide
-import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CancellationException
 
-/** Consume the same session used by the handset and Android Auto. */
-internal fun connectOrbit(session:NavSession) = CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
-    try {
-        session.state.collect { state ->
-            val frame=DeviceNavFrame.of(state)
-            if(!frame.active) {
-                StudioRide.stop()
-                return@collect
+internal fun connectOrbit(session:NavSession, location:LocationProvider) =
+    CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate).launch {
+        var map: OrbitMap? = null
+        try {
+            session.state.collect { state ->
+                val frame=DeviceNavFrame.of(state)
+                if (!frame.active) {
+                    map?.close()
+                    map=null
+                    StudioRide.stop()
+                    return@collect
+                }
+                val live=map ?: OrbitMap(session,location).also{map=it}
+                val label=WatchDrive.line(frame,state.destinationLabel)
+                StudioRide.publish(label,frame.maneuver,frame.distanceM,app.vela.ui.Units.imperial.value) { seq,refresh ->
+                    withContext(Dispatchers.Main.immediate) { live.packets(seq,refresh) }
+                }
             }
-            val label=WatchDrive.line(frame,state.destinationLabel)
-            val imperial=app.vela.ui.Units.imperial.value
-            val snapshot=WatchDrive.state(frame,state.arrived,imperial,app.vela.ui.Clock24.on.value,
-                false,0,null,0f,0,true)
-            StudioRide.publish(label,frame.maneuver,frame.distanceM,imperial){seq->
-                val bytes=WatchNav.state(seq+1,snapshot)
-                // Orbit 05's compact turn screen uses bit seven.
-                bytes[4]=(bytes[4].toInt() or 128).toByte()
-                listOf(WatchNav.text(seq,label),bytes)
-            }
+        } finally { map?.close(); StudioRide.stop() }
+    }
+
+private class OrbitMap(val navSession:NavSession,val locationProvider:LocationProvider) {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var tracking:Job?=null
+    private val ROADS_PER_TICK=8
+    private val ROADS_RETRY_MS=30000L
+    private val FIX_ACCURACY_M=50f
+    private val MOVING_MPS=1.5f
+    // UPSTREAM_FIELDS
+
+    fun close(){scope.cancel()}
+
+    private val batch=mutableListOf<ByteArray>()
+    private fun send(build:(Int)->ByteArray):Int {
+        batch.add(build(seq++ and 255))
+        return WatchSession.OK
+    }
+
+    fun packets(first:Int, refresh:Boolean):List<ByteArray> {
+        if(!scope.isActive || !DeviceNavFrame.of(navSession.state.value).active) return emptyList()
+        if(tracking==null) tracking=scope.launch {
+            locationProvider.updates().catch { android.util.Log.w("OrbitRide","Watch location unavailable") }
+                .collect { fix ->
+                    if(fix.latitude!=0.0 || fix.longitude!=0.0){
+                        lastFix=fix
+                        course=courseFor(fix)
+                    }
+                }
         }
-    } finally {StudioRide.stop()}
+        seq=first
+        batch.clear()
+        if(refresh) wantSnapshot=true
+        push()
+        return batch.toList()
+    }
+
+    // UPSTREAM_MAP
 }

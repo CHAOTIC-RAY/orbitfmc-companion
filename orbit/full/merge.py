@@ -101,8 +101,44 @@ for name in ['drawable/ic_launcher_foreground.xml','mipmap-anydpi/ic_launcher.xm
 # This task only relocates the prebuilt OsmAnd jar. Use the same JDK as Gradle.
 change('osmand-shaded/build.gradle.kts',('JavaLanguageVersion.of(17)','JavaLanguageVersion.of(21)'))
 edit(m/'AndroidManifest.xml','@string/watch_apps','@string/orbit_ui_watch_apps')
-edit(k/'Ride.kt','OrbitRide 5','OrbitRide 6')
-edit(k/'Ride.kt','OrbitRide to v5','OrbitRide to v6')
-edit(k/'Ride.kt','if(route.ring!=null || route.music)5L else 4L','if(route.nativeFrames!=null)6L else if(route.ring!=null || route.music)5L else 4L')
-edit(k/'RidePanel.kt','it.version>=5','it.version>=6')
+edit(k/'Ride.kt','OrbitRide 5','OrbitRide 7')
+edit(k/'Ride.kt','OrbitRide to v5','OrbitRide to v7')
+edit(k/'Ride.kt','if(route.ring!=null || route.music)5L else 4L','if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L')
+edit(k/'RidePanel.kt','it.version>=5','it.version>=7')
 edit(k/'Update.kt','120000000','400000000')
+# Route projection, road tiles, state encoding and retransmission come from Vela.
+# Replace only its transport. Studio sends this batch on its authenticated link.
+up=original(appdir+'device/watch/WatchService.kt')
+def portion(start,end):
+    return up[up.index(start):up.index(end,up.index(start))]
+body=portion('    private suspend fun push(', '    /** The `P` flags')
+body=body[:body.index('        val places = placesWord()')]+body[body.index('        val route = s.route?.takeIf'):]
+body=body.replace('suspend fun push(session: WatchSession)','fun push()').replace('send(session) {','send {')
+body=body.replace('val set = withContext(Dispatchers.Default) {','val set = try { withContext(Dispatchers.Default) {').replace('            if (set == null)', '''            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (set == null)''')
+body+=portion('    private fun onRoute(', '    private fun publish(').rstrip()
+body=body[:body.rfind('    }')+5]
+template=(here/'OrbitGuidance.kt').read_text()
+template=template.replace('// UPSTREAM_IMPORTS',portion('import android.Manifest','/**')).replace('// UPSTREAM_FIELDS',portion('    private var lastFix:', '    // the Home')).replace('// UPSTREAM_MAP',body)
+(dest/appdir/'OrbitGuidance.kt').write_text(template)
+edit(dest/appdir/'VelaApp.kt','connectOrbit(orbitNavigation.get())','connectOrbit(orbitNavigation.get(), locationProvider)')
+edit(k/'Ride.kt','val nativeFrames:((Int)->List<ByteArray>)?', 'val nativeFrames:(suspend (Int,Boolean)->List<ByteArray>)?')
+edit(k/'Ride.kt','nativeFrames?.invoke(seq)','nativeFrames?.invoke(seq,requested || previous==null)')
+edit(k/'Ride.kt','previous==route.cue && now-last<2000','previous==route.cue && now-last<(if(route.nativeFrames!=null)950 else 2000)')
+edit(k/'Ride.kt','catch(_:Exception){message="Watch link interrupted','catch(_:Exception){requested=true;message="Watch link interrupted')
+edit(k/'Ride.kt','var previous:RideCue?=null','var previous:RideCue?=null\n        var mapped=false')
+edit(k/'Ride.kt','send(s,old,"n1X".toByteArray())','''{
+                            if(mapped) {
+                                // OrbitRide 7 exits on n1X in compact mode. Clear geometry first.
+                                val idle=ByteArray(28)
+                                "n1S".toByteArray().copyInto(idle)
+                                idle[3]=seq.toByte()
+                                idle[4]=192.toByte()
+                                send(s,old,idle)
+                                seq=(seq+1) and 255
+                            }
+                            send(s,old,"n1X".toByteArray())
+                        }''')
+edit(k/'Ride.kt','previous=route.cue;last=now;requested=false','mapped=route.nativeFrames!=null;previous=route.cue;last=now')
+edit(k/'Ride.kt','val packets=if(route.music)','val refresh=requested;requested=false\n                    val packets=if(route.music)')
+edit(k/'Ride.kt','invoke(seq,requested || previous==null)','invoke(seq,refresh || previous==null)')
