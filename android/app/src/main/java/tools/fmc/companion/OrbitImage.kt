@@ -1,6 +1,6 @@
 package tools.fmc.companion
 
-import java.io.InputStream
+import java.io.*
 import java.security.MessageDigest
 import tools.fmc.companion.wire.LoaderState
 import tools.fmc.companion.wire.MODEL_WP2
@@ -8,10 +8,10 @@ import tools.fmc.companion.wire.OTA_BOARD
 import tools.fmc.companion.wire.hex
 import tools.fmc.companion.wire.inspectOtaImage
 
-/** Only the exact QEMU-tested Orbit 04 file can enter this path. */
+/** Only the exact QEMU-tested Orbit 05 file can enter this path. */
 internal object OrbitImage {
     const val SIZE = 57_197_640
-    const val SHA = "0f0c571e21fe4a2c5779f95af13ff393dd3875677be40667b76f0c0323b3118b"
+    const val SHA = "b0fa8746a477e1a4304d44d5ec890ab9c7d2e31309fa54c6d97e099d8abfffd5"
     const val LINE = "custom:Orbit"
     const val STUB = 54L
 
@@ -20,22 +20,21 @@ internal object OrbitImage {
             !state.figos && !state.watchId.isNullOrBlank()) {
             "Read your Watch Pro 2 first. This build requires FMC stub 54."
         }
+        require(state.loader!=null){"Install the FMC App Loader before updating Orbit."}
+        val missing=setOf("orbit-home","orbit-player")-state.apps.values.map{it.name}.toSet()
+        require(state.slots-state.apps.size>=missing.size){"Free enough app slots for Orbit Home and Music."}
         return requireNotNull(state.watchId)
     }
 
-    fun read(input: InputStream): ByteArray {
-        val bytes = ByteArray(SIZE)
-        var offset = 0
-        while (offset < SIZE) {
-            val n = input.read(bytes, offset, SIZE - offset)
-            require(n > 0) { "Incomplete file. Select the original Orbit 04 .bin." }
-            offset += n
+    fun read(input:InputStream)=checked(input,OrbitFeed.included)
+    fun checked(input:InputStream,build:OrbitBuild):ByteArray {
+        val bytes=ByteArray(build.size)
+        DataInputStream(input).apply {
+            try {readFully(bytes)}catch(e:EOFException){throw IllegalArgumentException("Incomplete Orbit download",e)}
+            require(read()==-1){"Unexpected firmware length"}
         }
-        require(input.read() == -1) { "File too large for Orbit 04." }
-        require(MessageDigest.getInstance("SHA-256").digest(bytes).hex() == SHA) {
-            "File mismatch. Select the verified Orbit-04-Watch-Pro-2.bin."
-        }
-        require(inspectOtaImage(bytes).board == OTA_BOARD) { "Wrong board." }
+        require(MessageDigest.getInstance("SHA-256").digest(bytes).hex()==build.sha){"Orbit checksum failed"}
+        require(inspectOtaImage(bytes).board==OTA_BOARD){"Wrong board"}
         return bytes
     }
 }

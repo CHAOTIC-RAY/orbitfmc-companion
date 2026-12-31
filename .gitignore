@@ -8,3 +8,4 @@ build/
 local.mk
 keystore.properties
 *.jks
+/android/app/src/main/assets/orbit-wp2.bin

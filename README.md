@@ -1,8 +1,8 @@
-# Orbit Studio 0.4.0 and Orbit 04
+# Orbit Studio 0.5.0 and Orbit 05
 
 ## Start with the phone
 
-Install Orbit-Studio-0.4.0.apk on Android 12 or later. Studio uses a new application ID and signing key. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
+Install Orbit-Studio-0.5.0.apk on Android 12 or later. This updates Orbit Studio 0.4.0 in place. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
 
 **Watch faces → Create** opens Face Studio. Use a photo or gradient, select a colour and time position, name your design and choose Save ZIP or Send to watch. Open ZIP accepts a trusted compiled watch face (.wfc, .bin or .wfdl) inside one ZIP, up to 32 entries and 4 MiB expanded. Use Orbit-Lagoon.zip as an example. An archive of design assets or source files cannot be uploaded directly. ZIP imports are installed as compiled faces. Editing and preview apply to new designs. The clock in the editor shows 10:09. The watch supplies the live digits. Studio stops for a full watch. Free a custom slot yourself before retrying. No flash is needed for this editor.
 
@@ -10,9 +10,15 @@ Install Orbit-Studio-0.4.0.apk on Android 12 or later. Studio uses a new applica
 
 Flashing may permanently disable the watch. Recovery is uncertain. No physical OTA, Bluetooth transfer or recovery has been tested. Use only CMF Watch Pro 2, board jx402_01_3089c, base 1.0.0.73, FMC stub 54 with an installed compatible loader. Stub 54 alone cannot establish the base. Confirm it independently in About. Stop if uncertain. Back up your data, charge both devices fully and select a built-in watch face. Keep the phone close and avoid other watch transfers.
 
-The image was built from the stock base with the Orbit patches included. Do not patch it again. To check the file locally, run python verify.py Orbit-04-Watch-Pro-2.bin. Studio checks the exact SHA-256, model and stub. After reading the connected watch, the installer is under Watch → Firmware → Other firmware → Orbit 04 → Choose Orbit .bin. Read the warning and confirm only if you accept the risk. Keep the app open during transfer. A firmware update from another channel can remove Orbit changes.
+In Studio, read the watch and open **Watch → Firmware → Get latest Orbit**. The app checks the signed record at orbit/wp2.txt in this fork. The verified 05 image is inside the APK. A newer signed release downloads automatically when you use this button. An offline copy is labelled as such when GitHub cannot be reached. You still confirm the flash. Keep the phone nearby, keep Studio open and avoid other transfers until the watch finishes rebooting.
 
-Open the launcher once with the crown after reboot. Home and Music are bundled and set up on that first open if the loader and free slots are available. No other app should be evicted. A known 03 Home package is backed up and replaced. Existing same-name packages may be retained. The standalone packages under watch/ can be installed from Apps if required. Select Grid View for the enlarged honeycomb. List View is still available.
+The Orbit launcher is in the firmware. Orbit Home and Orbit Music are installed from the image when the clock first loads after the update. This uses the existing FMC App Loader. The phone checks that it is present and that enough app slots are available. The watch also needs writable storage. If setup is interrupted, the launcher retries incomplete setup. A known 03 Home is backed up and replaced. Existing apps with matching names are retained otherwise. Apps deleted after setup stay deleted. Orbit does not replace the FMC watch face, overwrite another app page or install unrelated projects. Select Grid View for the enlarged honeycomb. If needed, long-press Home and select Page.
+
+## Building and publishing updates
+
+The public repo excludes the binary firmware and private keys. To rebuild this version, extract assets/orbit-wp2.bin from the distributed APK into android/app/src/main/assets/orbit-wp2.bin. Its SHA-256 must match OrbitImage.SHA. Use Android 12+ and run the tests below. The Android signing key and the firmware feed signing key are separate.
+
+For a later compatible build, verify the OTA and test it before release. Publish the tested image as a release asset named Orbit-N-Watch-Pro-2.bin under tag orbit-N where N is a strictly increasing decimal integer without leading zeroes. Sign exactly the ASCII first line of orbit/wp2.txt without the newline using SHA256withRSA with the private release key. The fields are WP2, base, stub, revision, length in bytes and lowercase SHA-256, separated by one space each. The second line is the Base64 signature. Publish that record only after the asset is available. Studio checks the signature, rejects rollback and verifies the exact image, board and connected device before flashing. A new model, changed base, changed stub or signing key requires a new app build.
 
 ## Home, Music and the crown
 
