@@ -247,7 +247,7 @@ object FirmwareModel {
      * Watch 3 Pro faces under older firmware (fmc.tools' rollbackRisk). None for an update within the line.
      */
     fun switchWarnings(fw: Release, state: LoaderState?): List<String> = listOfNotNull(
-        if (fw.orbitUri != null) "Orbit 03 • Watch Pro 2 • 1.0.0.73 • Stub 54\nVerified SHA-256 9b3964ad…818633af. Confirm the base version in About. Experimental firmware can permanently disable the watch. Back up your data and select a built-in face. Recovery is uncertain." else null,
+        if (fw.orbitUri != null) "Orbit 04 • Watch Pro 2 • 1.0.0.73 • Stub 54\nVerified SHA-256 0f0c571e…23b3118b. Confirm the base version in About. Experimental firmware can permanently disable the watch. Back up your data and select a built-in face. Recovery is uncertain." else null,
         if (fw.orbitUri == null && fw.kind == "custom" && (fw.line != line || state == null)) str(R.string.fw_custom_warning, fw.name) else null,
         if (fw.kind == "stock" || fw.stub < (state?.stub?.version ?: 0)) str(R.string.fw_rollback_warning) else null,
     )
@@ -456,7 +456,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                 val watchId = OrbitImage.target(model.loader)
                 readOrbit(context, uri)
                 if (fm.update == null && fm.loaderProgress == null && watchId == OrbitImage.target(model.loader)) {
-                    preflight = FirmwareModel.Release("custom", OrbitImage.LINE, "Orbit 03", "1.0.0.73-orbit",
+                    preflight = FirmwareModel.Release("custom", OrbitImage.LINE, "Orbit 04", "1.0.0.73-orbit",
                         OrbitImage.STUB, "", orbitUri = uri, targetId = watchId)
                 } else problem = "Watch state changed. Select the file again."
             } catch (e: CancellationException) {
@@ -523,9 +523,9 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
             } else {
                 item {
                     val ready = connected && runCatching { OrbitImage.target(state) }.isSuccess
-                    Section(footer = if (ready) "Only the verified Orbit 03 image is accepted. Install Orbit Home separately in Apps. Enable Grid View and long-press Orbit Home to add its page."
+                    Section(footer = if (ready) "Only the verified Orbit 04 image is accepted. Press the crown after reboot to set up Home and Music. Long-press an app to choose a page."
                         else "Connect a Watch Pro 2 running FMC stub 54 and refresh the watch status.") {
-                        ReleaseHeader(painterResource(R.drawable.ic_memory), "Orbit 03", "Watch Pro 2 · 1.0.0.73")
+                        ReleaseHeader(painterResource(R.drawable.ic_memory), "Orbit 04", "Watch Pro 2 · 1.0.0.73")
                         PrimaryButton(if (reading) "Checking firmware…" else "Choose Orbit .bin",
                             enabled = ready && !reading && fm.loaderProgress == null) {
                             pickOrbit.launch(arrayOf("*/*"))
@@ -637,7 +637,7 @@ private fun heroContent(model: AppModel, state: LoaderState?, connected: Boolean
     fun mb(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
     if (fm.updating?.orbitUri != null) {
         if (fm.update is FirmwareModel.Update.Downloading)
-            return HeroContent(Panel.Spinner, "Verifying Orbit 03", "Rechecking file before connecting")
+            return HeroContent(Panel.Spinner, "Verifying Orbit 04", "Rechecking file before connecting")
         if (fm.update is FirmwareModel.Update.Done)
             return HeroContent(Panel.Symbol(Icons.Default.Check, Fmc.success), "Watch reconnected",
                 "Stub 54 detected. Confirm 1.0.0.73-orbit in Settings → About.")

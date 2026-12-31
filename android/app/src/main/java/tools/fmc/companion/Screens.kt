@@ -278,6 +278,8 @@ fun withBluetooth(action: () -> Unit): () -> Unit {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
+    var studio by remember { mutableStateOf(false) }
+    if (studio) OrbitFaces(model) { studio = false }
     // 0 all, 1 liked, 2 mine
     var shelf by rememberSaveable { mutableIntStateOf(0) }
     // fmc_frontend market.svelte SORT_OPTIONS (Top creators, a shelf of rails, left out)
@@ -308,6 +310,7 @@ fun CatalogScreen(model: AppModel, open: (String) -> Unit) {
     LaunchedEffect(nearEnd, shown.size) { if (nearEnd) model.more() }
     Column {
         Bar(if (showMine) stringResource(R.string.my_watch_faces) else if (signedIn && shelf == 1) stringResource(R.string.liked) else stringResource(R.string.watch_faces)) {
+            androidx.compose.material3.TextButton(onClick = { studio = true }) { Text("Create") }
             Box {
                 IconButton({ sorting = true }) { Icon(painterResource(R.drawable.ic_sort), stringResource(R.string.sort)) }
                 DropdownMenu(sorting, { sorting = false }) {

@@ -1,29 +1,32 @@
-# Orbit Companion · Android
-## Orbit 03 watch interface
+# Orbit Studio 0.4.0 and Orbit 04
 
-The launcher replaces the layout in Grid View. It keeps the system view host, the original watch face, List View and the remaining system pages. Orbit Home is a separate app page. You can try it first on a compatible patched watch without flashing the grid firmware.
+## Start with the phone
 
-1. In Apps, install the local `Orbit-Home-03.wp2app` package. On the watch long-press Orbit Home in Apps and select **Page**. This replaces any other app page. Leave your FMC watch face selected.
-2. Swipe left from the face. Swipe up or down through the enabled cards. Tap **Edit stack**, then a row to add and select a widget or its minus button to remove one. Use **More** for Battery and Music. Swipe right to return to the face.
-3. Weather shows sample data. Calendar shows the date, Activity reads steps and Battery reads watch charge. Music uses the phone's media controls. App shortcuts require matching installed packages and page mode.
-4. The colored grid requires the separate Orbit 03 firmware and Grid View. Both Orbit 02 and 03 can report the same About string. Check the image digest before transfer. This installer accepts only 03.
+Install Orbit-Studio-0.4.0.apk on Android 12 or later. Studio uses a new application ID and signing key. It coexists with Orbit Companion and uses separate settings. Keep Nothing X paired. Close other FMC clients before transfers. Select the watch again and grant Nearby devices access.
 
-No physical OTA, recovery, Bluetooth playback or long-term stability tests have been completed. The Android app and firmware are independent builds.
+**Watch faces → Create** opens Face Studio. Use a photo or gradient, select a colour and time position, name your design and choose Save ZIP or Send to watch. Open ZIP accepts a trusted compiled watch face (.wfc, .bin or .wfdl) inside one ZIP, up to 32 entries and 4 MiB expanded. Use Orbit-Lagoon.zip as an example. An archive of design assets or source files cannot be uploaded directly. ZIP imports are installed as compiled faces. Editing and preview apply to new designs. The clock in the editor shows 10:09. The watch supplies the live digits. Studio stops for a full watch. Free a custom slot yourself before retrying. No flash is needed for this editor.
 
-Independent Android fork of [FMC Companion](https://github.com/fmctools/companion) for the CMF Watch Pro 2. The Android release ID is `mv.chaoticray.orbit`. The original FMC app can stay installed. Pairing state and permissions are separate. Run only one watch client during a firmware update.
+## Experimental watch build
 
-## Installing Orbit 03
+Flashing may permanently disable the watch. Recovery is uncertain. No physical OTA, Bluetooth transfer or recovery has been tested. Use only CMF Watch Pro 2, board jx402_01_3089c, base 1.0.0.73, FMC stub 54 with an installed compatible loader. Stub 54 alone cannot establish the base. Confirm it independently in About. Stop if uncertain. Back up your data, charge both devices fully and select a built-in watch face. Keep the phone close and avoid other watch transfers.
 
-**Experimental firmware can permanently disable a watch. There is no guaranteed recovery.** The watch firmware has only been exercised in QEMU. The Android installation flow has not been validated on a physical device.
+The image was built from the stock base with the Orbit patches included. Do not patch it again. To check the file locally, run python verify.py Orbit-04-Watch-Pro-2.bin. Studio checks the exact SHA-256, model and stub. After reading the connected watch, the installer is under Watch → Firmware → Other firmware → Orbit 04 → Choose Orbit .bin. Read the warning and confirm only if you accept the risk. Keep the app open during transfer. A firmware update from another channel can remove Orbit changes.
 
-1. Confirm Watch Pro 2, base 1.0.0.73 and FMC stub 54. Back up data, switch to a built-in face, and fully charge the phone and watch.
-2. Save the original `Orbit-03-Watch-Pro-2.bin` to Downloads. The APK does not contain firmware.
-3. Open Orbit Companion, allow Nearby devices, and check your watch. Close the other watch clients before transferring firmware.
-4. Open **Watch → Firmware → Choose Orbit .bin**. The file is checked locally. Picking it never starts a transfer.
-5. Review the checklist and risks. Only tap Install if you accept them. Keep the app visible and devices nearby until the watch reboots.
-6. Verify **Settings → About → 1.0.0.73-orbit** on the watch. Select **Settings → App view → Grid View**. Both standard FMC and Orbit can report stub 54, so a reconnect alone cannot identify the installed firmware.
+Open the launcher once with the crown after reboot. Home and Music are bundled and set up on that first open if the loader and free slots are available. No other app should be evicted. A known 03 Home package is backed up and replaced. Existing same-name packages may be retained. The standalone packages under watch/ can be installed from Apps if required. Select Grid View for the enlarged honeycomb. List View is still available.
 
-The local path requires the exact 57,153,096-byte Orbit 03 SHA-256 `9b3964adb7b2b3ba7248d79b257a33c328196490429ff911dadfeaa6818633af`, the normal FMC image checks, a compatible loader response and the same watch at transfer. The user must confirm the base version. A changed file, missing permission or different watch stops the transfer. Other firmware remains available from FMC's catalog. Installing another firmware may remove Orbit.
+## Home, Music and the crown
+
+FMC supports one full-screen app page alongside the clock. Home claims it if available and leaves an existing app page in place. Long-press Orbit Home or Orbit Music in the launcher and select Page to switch. Swiping left from the clock opens that page. Selecting Music as the page gives the full player directly. Return to Home as the selected page to get the stack back. The regular FMC clock face stays separate.
+
+On Home swipe vertically to cycle cards. From Weather swipe down to Music with the default stack. Arriving at Music by swipe on the Home page launches the full player. Edit stack changes the enabled cards. Weather reads the watch cache when available. Weather, Calendar, Activity and Battery link to system screens. Battery opens Power Saving Mode without enabling it. Music uses the active phone media session, including Spotify. No account browsing or independent music streaming.
+
+For control without touching the screen choose Settings → Double press on the watch and choose Orbit Home, Orbit Music, Vela Nav or an offered system action. This shortcut uses the existing FMC picker. For Home opened as an app, turn the crown until Press appears. Press for the selected system card or play on the Music card. Press again without turning to exit Home. For Music opened as an app, turn for volume, press once for back or try two quick presses for play/pause. Two presses spaced 250 ms apart reached the media action in QEMU. Slower presses may exit. Physical playback remains unverified. Swipe pages keep the system's crown handling. Other apps need their own crown support.
+
+## Vela Ride
+
+Use the installed Vela Ride Android build with VELA/START/1 support. Close other Vela variants during testing. Keep the watch paired via Nothing X. Check that the FMC watch package named vela-nav is installed. Open Vela Ride → Settings → Nav device → CMF watch test, pick the watch, run the link test and enable Show navigation on the watch. Start actual navigation from the clock while stationary. A phone connection or firmware ping does not show whether the watch renderer is running. The demo button may require the renderer to be running already. Test it with Vela Nav open first. Ride should request launch on a real drive when idle. It leaves active apps and ongoing transfers alone.
+
+If the original Android Vela works without manually opening anything, keep it installed as a control. Compare the exact Android versions and capture the link status on both from the same watch screen. Distinguish a notification from a live changing map. No phone pairing or active route was tested over real Bluetooth.
 
 ## Keeping up with FMC
 
