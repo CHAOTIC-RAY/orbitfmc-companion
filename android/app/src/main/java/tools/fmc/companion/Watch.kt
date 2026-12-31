@@ -209,16 +209,18 @@ fun facesOnWatch(context: Context): FacesOnWatch {
  */
 internal suspend fun <T> withStockSession(
     context: Context, store: SecureStore, bind: Boolean = true, before: suspend (BleLink) -> Unit = {},
+    selected:android.bluetooth.BluetoothDevice?=null,
     body: suspend (StockSession, BleLink) -> T,
 ): T {
     val link = BleLink(context)
+    stockAccess.lock()
     WatchLink.using.incrementAndGet()
     try {
-        withTimeout(30_000) { link.connect(scan = true) }
+        withTimeout(30_000) { link.connect(scan = true,selected=selected) }
         before(link)
         val watch = link.watchId
         var secret = store["k-$watch"]
-        if (secret == null) {
+        if (secret == null || selected!=null) {
             secret = KSession.open(link, register = false).second
             store["k-$watch"] = secret
         }
@@ -235,7 +237,7 @@ internal suspend fun <T> withStockSession(
         return body(session, link)
     } finally {
         WatchLink.using.decrementAndGet()
-        link.disconnect()
+        try {link.disconnect()} finally {stockAccess.unlock()}
     }
 }
 

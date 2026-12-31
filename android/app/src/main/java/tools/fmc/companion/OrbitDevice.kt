@@ -114,10 +114,12 @@ internal fun Context.openOrbit(i:Intent){
             TextButton(check){Text("Check watch")}
             if(!model.services)TextButton(start){Text("Start bridge")}
         }
+        DirectPair(model,start)
+        WatchCalls(prefs.getString("name",null),t,model,start)
         RidePanel(model,nav,start,t)
         SchedulePanel()
         Tile("Orbit Music",when{
-            !enabled->"Enable playback and volume control for Orbit Music 6."
+            !enabled->"Enable playback and volume control for Orbit Music 7."
             !access->"Android notification access lets Studio see notifications and control media."
             session==null->"No media session. Play a song in Spotify on this phone."
             else->session.packageName+" · "+(if(playing)"Playing" else "Paused")+"\n"+(session.metadata?.description?.title?:"Unknown track")
@@ -127,7 +129,7 @@ internal fun Context.openOrbit(i:Intent){
                 TextButton({if(playing)session.transportControls.pause() else session.transportControls.play()}){Text(if(playing)"Pause" else "Play")}
                 TextButton({session.transportControls.skipToNext()}){Text("Next")}
             }
-            if(enabled)MusicOptions(c,session,t)
+            if(enabled)MusicOptions(c,session,t,model)
             if(enabled && !access)TextButton({c.openOrbit(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Notification access")}
             Row {
                 TextButton({Grants(c).set("orbit-player","media",!enabled);if(!enabled && !model.services)start()}){Text(if(enabled)"Disable" else "Enable Orbit Music")}
@@ -141,9 +143,6 @@ internal fun Context.openOrbit(i:Intent){
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             Tile("Rambler","Recordings",Modifier.weight(1f),health)
             Tile("Widgets","Edit layout",Modifier.weight(1f),{nav.widgets=true})
-        }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            Tile("Bluetooth","Paired devices",Modifier.weight(1f),{c.openOrbit(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))})
         }
     }
 }

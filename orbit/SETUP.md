@@ -1,6 +1,25 @@
-# Orbit Studio 0.8.0 for CMF Watch Pro 2
+# Orbit Studio 0.8.1 for CMF Watch Pro 2
 
-Update the signed Studio APK in place on Android 12 or later. Keep the Bluetooth pairing. Use Watch → My devices → Check watch and grant Nearby devices. In Apps → Orbit apps install Music 6, Rambler 4 and Vela Nav 4. Return to Watch and check again. Start the bridge, allow its notification and verify Bridge online. Allow background battery use for Studio if the phone stops it. No firmware change is included. Existing installations of Home and Health are left in place.
+Update the signed Studio APK in place on Android 12 or later. Keep the Bluetooth pairing. Use Watch → My devices → Check watch and grant Nearby devices. In Apps → Orbit apps install Music 7, Rambler 4 and Vela Nav 5. Return to Watch and check again. Start the bridge, allow its notification and verify Bridge online. Allow background battery use for Studio if the phone stops it. No firmware change is included. Existing installations of Home and Health are left in place.
+
+## Direct pairing without Nothing X
+
+On a Watch Pro 2 running compatible FMC or Orbit firmware, keep the existing Android pairing. Close Nothing X and other watch bridges, including on other phones. If Nothing X keeps reconnecting, force-stop it. Keep the watch awake and nearby.
+
+1. Open Watch → My devices → Direct pairing → Pair watch. Allow Nearby devices. The list includes connected devices, existing Bluetooth bonds and nearby advertising Watch Pro 2 devices. Check the name and address suffix.
+2. Choose the watch and press Pair with Orbit. Leave the additional Android pairing box off for an existing bond. If the phone has never paired with this watch, you can also request Android pairing. Approve prompts on the watch and phone. Studio can replace an earlier companion binding.
+3. Allow the foreground notification. Wait for Bridge online, then tap Check watch. The bridge retries the saved watch directly. To test, briefly switch Bluetooth off and on without opening another companion. A changed watch address or refused binding requires selecting the device again.
+4. If there is no watch in the list, ensure no other companion is occupying the connection, wake the watch, check Nearby devices access and scan again. Do not reset or flash the watch to troubleshoot discovery.
+
+Pairing is separate from firmware installation. The direct connection supports Studio features on compatible patched watches. It does not implement Nothing X health history, native notification mirroring or contact sync. Watch-side pairing and Android bonding still need physical testing.
+
+## Watch calls
+
+In Watch → My devices → Watch calls, open Android Bluetooth settings. Enable Phone calls on the matching CMF watch, pairing its separate call entry if Android shows one. A successful connection to the Studio bridge alone does not route voice audio. Studio reports a matching Android hands-free connection. Use the watch Phone app to dial. A different headset or your phone may be the active call route.
+
+For the optional Orbit call screen, install Vela Nav 5 from Apps. Orbit 05 firmware can launch it when the loader is idle. This uses the same launch command as Ride. Check watch again and enable Incoming call screen in Watch calls. Grant notification access only if you trust the watch. Test from the clock with another phone. A supported incoming cellular call shows Ringing, Answer and Reject. A tap requests the corresponding dialer action. Check the phone if the action needs unlocking or confirmation.
+
+This requires both English actions on a single active call notification from the default Android dialer. Some dialers, lock screens and Android versions restrict these actions. Incoming calls do not interrupt Ride or a different open watch app. If another app page is using the loader, remove it in Widgets to test. Third-party internet calling apps are excluded. No guaranteed ringing or audio routing. No real call or physical Bluetooth pairing has been tested.
 
 ## Vela Ride
 
@@ -10,7 +29,9 @@ The launcher request needs Orbit 05. A stub version of 54 alone cannot identify 
 
 ## Music and pages
 
-Enable Orbit Music in My devices. Grant notification access, which allows Android notification contents and media sessions to be read. Start Spotify playback on this phone. Use the watch slider or crown to adjust phone media volume. Cover art from Android is sent as a dim 32 × 32 background. Import a timed LRC file for the current track in Studio to display its lines. Only the last import is retained. The watch font supports printable ASCII. Remote speakers may use a different volume control.
+Enable Orbit Music in My devices. Grant notification access, which allows Android notification contents and media sessions to be read. Start Spotify playback on this phone. Use the watch slider or crown to adjust phone media volume. Cover art from Android is sent as a dim 32 × 32 background. Turn on Live lyrics for automatic timed text from LRCLIB. The phone needs internet. A matching timed entry may be unavailable. A manual timed lyrics import takes precedence for that track. Only the last import is retained. The watch font supports printable ASCII. Remote speakers may use a different volume control.
+
+For automatic opening, install Vela Nav 5 alongside Music 7, check the watch again, then turn on Open Now Playing. Start playback from the watch face with the loader idle. This uses the Orbit 05 Ride launch command and a dedicated screen inside Vela Nav. Navigation and supported incoming calls take priority. Pausing for about 15 seconds closes the automatic screen. Standard FMC users can open Music 7 manually.
 
 By default a single press exits Music and double press toggles playback. Enable Double press to exit Music to require two presses to close the standalone player. The launcher determines the return screen. Swipe back remains available. Under Widgets use + to add or replace one compatible app page. Move it with the screen menu and save. The watch owns button handling on a page.
 

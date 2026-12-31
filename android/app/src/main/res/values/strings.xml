@@ -72,7 +72,7 @@
     <!-- Watch tab -->
     <string name="downloading_update">Downloading %1$s…</string>
     <string name="update_to">Update to %1$s</string>
-    <string name="watch_footer">Keep the watch connected in Nothing X.</string>
+    <string name="watch_footer">Use Direct pairing to connect from Orbit Studio. Keep the bridge running for automatic reconnect.</string>
     <string name="faces_read_failed">Couldn\'t read the faces on the watch: %1$s</string>
     <string name="faces_change_failed">Couldn\'t change the faces on the watch: %1$s</string>
     <string name="delete_face_title">Delete %1$s?</string>
@@ -238,7 +238,7 @@
 
     <!-- Errors from the link and the network -->
     <string name="ble_off">Bluetooth is off.</string>
-    <string name="ble_no_watch">No watch found. Open Nothing X and make sure the watch is connected.</string>
+    <string name="ble_no_watch">Open Watch → Direct pairing → Pair watch. Wake your watch and allow Nearby devices.</string>
     <string name="ble_missing">This watch does not offer the expected services.</string>
     <string name="ble_dropped">The watch disconnected.</string>
     <string name="ble_not_taken">The watch did not take the request.</string>

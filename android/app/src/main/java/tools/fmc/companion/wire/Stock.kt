@@ -298,16 +298,15 @@ class StockSession(internal val link: Link, internal val mtu: Int = 180, key: By
     }
 
     /**
-     * The dials on the watch. a055 comes with the housekeeping after the time and fwGet the site sends right after
+     * The dials on the watch. a055 comes with the housekeeping after fwGet, immediately following
      * auth (ble.ts fetchInfo), not on auth alone; waits up to [timeoutMs] for it. null: the watch didn't say.
      */
     suspend fun installedDials(timeoutMs: Long = 4000): DialList? {
         if (dials == null) {
-            val now = System.currentTimeMillis() / 1000
-            val tz = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong() // ms, as tz * 1000
-            runCatching { send(StockCmd.TIME, buf { be32(now); be32(tz and 0xFFFF_FFFFL) }) }
+            // Never set the watch clock while connecting. A large jump can trigger recovery on WP2.
             runCatching { send(StockCmd.FW_GET, ByteArray(0)) }
             runCatching { next(setOf(StockCmd.WF_INSTALLED), timeoutMs) }
+            if (dials==null) runCatching { readDials() }
         }
         // right after a boot the list isn't loaded and the watch reports none; it never really has none
         for (i in 1..5) {

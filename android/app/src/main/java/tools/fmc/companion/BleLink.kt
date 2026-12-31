@@ -26,12 +26,7 @@ import tools.fmc.companion.wire.OtaUuid
 import tools.fmc.companion.wire.Uuid
 import tools.fmc.companion.wire.sha256Hex
 
-// WireKit's Link over Android GATT. A second GATT client on the link Nothing X already holds (cmf-watch-sdk
-// docs/abi-1.4.md, "Writing a host", steps 1–2): Android shares one LE link between apps' GATT clients, so no bind
-// and no popup. UNTESTED ON A REAL WATCH (FMC-9, item 1). One GATT operation at a time, as Android requires.
-// ponytail: foreground only, no CompanionDeviceManager and no foreground service yet; they come with the first
-// feature that runs in the background (calendar).
-
+// Android shares the underlying LE connection. An explicit Orbit target takes priority.
 class BleError(message: String) : Exception(message) {
     companion object {
         val off get() = BleError(str(R.string.ble_off))
@@ -64,24 +59,28 @@ class BleLink(private val context: Context) : Link {
     var watchName: String? = null
         private set
 
-    /**
-     * The watch Nothing X keeps connected, else the bonded one (the system connects it for us); with `scan`, as a
-     * last resort the one advertising "CMF Watch…" within 10 s.
-     */
-    suspend fun connect(scan: Boolean = false) {
+    suspend fun connect(scan:Boolean=false, selected:BluetoothDevice?=null) {
         val adapter = manager?.adapter ?: throw BleError.off
         if (!adapter.isEnabled) throw BleError.off
-        fun isWatch(d: BluetoothDevice) = d.name?.startsWith(WATCH_NAME) == true
-        val device = manager.getConnectedDevices(BluetoothProfile.GATT).firstOrNull(::isWatch)
-            // a watch with Bluetooth calls is bonded twice under one name, once as BR/EDR: that one has no GATT
-            ?: adapter.bondedDevices.firstOrNull { isWatch(it) && it.type != BluetoothDevice.DEVICE_TYPE_CLASSIC }
-            ?: (if (scan) scan() else null)
-            ?: throw BleError.noWatch
+        val pinned=if(selected==null) targetAddress(SecureStore(context)[DIRECT_ADDRESS],directEnabled(context)) else null
+        val direct=selected ?: pinned?.let { address->
+            manager.getConnectedDevices(BluetoothProfile.GATT).firstOrNull{it.address==address}
+                ?: adapter.bondedDevices.firstOrNull{it.address==address}
+                ?: adapter.getRemoteDevice(address)
+        }
+        val device=direct ?: run {
+            check(!directEnabled(context)){"Select your watch again in Direct pairing"}
+            fun isWatch(d:BluetoothDevice)=d.type!=BluetoothDevice.DEVICE_TYPE_CLASSIC && d.name?.startsWith(WATCH_NAME)==true
+            manager.getConnectedDevices(BluetoothProfile.GATT).firstOrNull(::isWatch)
+                ?: adapter.bondedDevices.firstOrNull(::isWatch)
+                ?: (if(scan)scan() else null)
+                ?: throw BleError.noWatch
+        }
         watchId = sha256Hex(device.address).take(16)
-        watchName = device.name
+        watchName = device.name ?: if (pinned!=null) context.getSharedPreferences("orbit-device",0).getString("name",null) else null
         // connected → MTU → services → every notify on
         dropped = false
-        gattStep(Op.CONNECT) { gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE) }
+        gattStep(Op.CONNECT) { gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE); gatt!=null }
         val g = gatt ?: throw BleError.noWatch
         gattStep(Op.MTU) { g.requestMtu(247) }
         gattStep(Op.SERVICES) { g.discoverServices() }
@@ -90,7 +89,7 @@ class BleLink(private val context: Context) : Link {
             if (name in KNOWN) chars[name] = c
         }
         if (REQUIRED.any { it !in chars }) throw BleError.missing
-        context.getSharedPreferences("orbit-device",Context.MODE_PRIVATE).edit()
+        if(selected==null) context.getSharedPreferences("orbit-device",Context.MODE_PRIVATE).edit()
             .putString("name",watchName).putString("id",watchId).apply()
         for (name in NOTIFIES) {
             val c = chars[name] ?: continue
@@ -185,7 +184,7 @@ class BleLink(private val context: Context) : Link {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, state: Int) {
             when (state) {
-                BluetoothProfile.STATE_CONNECTED -> finish(Op.CONNECT, BluetoothGatt.GATT_SUCCESS)
+                BluetoothProfile.STATE_CONNECTED -> finish(Op.CONNECT, status)
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     dropped = true // the next write fails at once, not after STEP_MS
                     step?.done?.completeExceptionally(BleError.dropped)

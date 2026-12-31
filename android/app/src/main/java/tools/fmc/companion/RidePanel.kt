@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
     val test=Ride.testing()
     val info=when{
         id==null->"Check watch to see the installed Vela Nav version."
-        !ready->"Install Vela Nav 4 from Apps. Auto-open needs Orbit 05 firmware."
+        !ready->"Install Vela Nav 5 from Apps. Auto-open needs Orbit 05 firmware."
         !online->"Start the bridge and wait for the watch to connect."
         test->Ride.message
         !enabled->"Open Vela Nav automatically when a drive begins."

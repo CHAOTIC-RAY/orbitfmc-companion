@@ -44,7 +44,7 @@ private class RideWatch:Link {
     var running=255
     var wakes=0
     val packets=mutableListOf<ByteArray>()
-    val header=java.io.File("../../orbit/apps/Orbit-VelaNav-4.wp2app").readBytes().copyOf(64)
+    val header=java.io.File("../../orbit/apps/Orbit-VelaNav-5.wp2app").readBytes().copyOf(64)
     suspend fun session()=KSession.open(this,secret).first
     override fun onNotify(handler:(String,ByteArray)->Unit){reply=handler}
     override suspend fun write(uuid:String,data:ByteArray){
@@ -73,6 +73,21 @@ class RideStreamTest {
         }
     }
     private val drive=RideDrive("maps",RideCue("Turn right",6,220))
+    @Test fun autoMusicOpensOnceThenCloses(){
+        val w=RideWatch()
+        runWatch(w){if(it<=4)RideDrive("now-playing",RideCue("Now playing",0),music=true)else null}
+        assertEquals(1,w.wakes)
+        assertContentEquals("M8Y".toByteArray(),w.packets.first())
+        assertContentEquals("n1X".toByteArray(),w.packets.last())
+    }
+    @Test fun incomingCallOnlySendsAnonymousAlert(){
+        val w=RideWatch()
+        val nonce=ByteArray(8){it.toByte()}
+        runWatch(w){if(it<=4)RideDrive("ring",RideCue("Incoming call",0),ring=nonce)else null}
+        assertEquals(1,w.wakes)
+        assertContentEquals(byteArrayOf(67,56)+nonce,w.packets.first())
+        assertContentEquals("n1X".toByteArray(),w.packets.last())
+    }
     @Test fun opensOnceSendsTurnsAndExits(){
         val w=RideWatch()
         runWatch(w){if(it<=6)drive else null}
@@ -92,5 +107,19 @@ class RideStreamTest {
         runWatch(w){drive}
         assertEquals(0,w.wakes)
         assertTrue(w.packets.isEmpty())
+    }
+}
+
+class LiveLyricsTest {
+    private val track=SongInfo("A & B","Demo","Mix",220)
+    @Test fun encodesMetadata(){
+        assertEquals("https://lrclib.net/api/get?track_name=A+%26+B&artist_name=Demo&album_name=Mix&duration=220",track.lookup())
+    }
+    @Test fun acceptsMatchingTimedTextOnly(){
+        val fixture="""{"trackName":"A & B","artistName":"Demo","duration":220,"syncedLyrics":"[00:01.00]Test"}"""
+        assertEquals("[00:01.00]Test",track.lyrics(fixture))
+        assertEquals("",track.copy(seconds=199).lyrics(fixture))
+        assertEquals("",track.copy(artist="Other").lyrics(fixture))
+        assertEquals("",track.lyrics(fixture.replace("syncedLyrics","plainLyrics")))
     }
 }

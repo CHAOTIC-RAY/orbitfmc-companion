@@ -55,7 +55,7 @@ internal fun rideCue(title:String,body:String):RideCue?{
     return RideCue(label,turn,meters,imperial)
 }
 
-internal data class RideDrive(val key:String,val cue:RideCue,val demo:Boolean=false)
+internal data class RideDrive(val key:String,val cue:RideCue,val demo:Boolean=false,val ring:ByteArray?=null,val music:Boolean=false)
 internal object Ride {
     @Volatile var message="Ready for navigation"
     @Volatile private var testId:String?=null
@@ -89,8 +89,21 @@ internal object Ride {
         val result=s.call(Cmd.MSG,byteArrayOf(to.toByte())+data,2500)
         check(result.size==1 && result.u8(0)==Status.OK.code)
     }
-    suspend fun monitor(c:Context,s:KSession,id:String) =
-        stream(s,{SystemClock.elapsedRealtime()},{delay(750)}) { now -> drive(c,id,now) }
+    fun owns(from:Int)=slot>=0 && slot==from
+    suspend fun monitor(c:Context,s:KSession,id:String,ringer:WatchRing) {
+        var until=0L
+        stream(s,{SystemClock.elapsedRealtime()},{delay(750)}) { now ->
+            val active=drive(c,id,now) ?: ringer.poll(c,id)
+            if(active!=null) active
+            else if(autoMusic(c,id) && !quiet(c)){
+                val playing=runCatching{orbitSession(c)?.playbackState?.state==android.media.session.PlaybackState.STATE_PLAYING}.getOrDefault(false)
+                if(playing)until=now+12000
+                if(now<until)RideDrive("now-playing",RideCue("Now playing",0),music=true) else null
+            }else null
+        }
+    }
+    fun autoMusic(c:Context,id:String)=c.getSharedPreferences("music-options",0).getString("auto",null)==id &&
+        osAllows(c,"media") && Grants(c).of("orbit-player")["media"]==true
 
     internal suspend fun stream(s:KSession,clock:()->Long,wait:suspend ()->Unit,source:(Long)->RideDrive?) {
         var active:String?=null
@@ -134,13 +147,13 @@ internal object Ride {
                         if(slot>=0){dismissed=true;slot=-1}
                         if(dismissed){message="Closed on watch · Open Vela Nav to resume";return@withLock}
                         if(now<retryAt)return@withLock
-                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and Vela Nav 4";return@withLock}
+                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and Vela Nav 5";return@withLock}
                         attempts++
                         retryAt=now+5000
                         val reply=s.call(Cmd.PING,"VELA/START/1".toByteArray(),3000)
                         message=when(reply.singleOrNull()?.toInt()){
                             Status.OK.code ->"Start sent · Waiting for watch"
-                            Status.NO_APP.code ->"Install Vela Nav 4 in Apps"
+                            Status.NO_APP.code ->"Install Vela Nav 5 in Apps"
                             Status.BUSY.code ->"Watch busy · Return to the clock"
                             else ->"Auto-open requires Orbit 05 · Open Vela Nav manually"
                         }
@@ -151,10 +164,10 @@ internal object Ride {
                         val info=s.call(Cmd.INFO,byteArrayOf(running.toByte()),3000)
                         val header=if(info.size>1 && info.u8(0)==0)parseHeader(info.copyOfRange(1,info.size))else null
                         if(header?.name!="vela-nav"){message="Another app is open · Return to clock";return@withLock}
-                        if(header.version<4){message="Update Vela Nav to v4 in Apps";return@withLock}
+                        if(header.version<(if(route.ring!=null || route.music)5L else 4L)){message="Update Vela Nav to v5 in Apps";return@withLock}
                         slot=running;shownAt=0;requested=true
                     }
-                    val packets=route.cue.frames(seq,route.demo)
+                    val packets=if(route.music)listOf("M8Y".toByteArray()) else route.ring?.let{listOf(byteArrayOf(67,56)+it)} ?: route.cue.frames(seq,route.demo)
                     for(data in packets){send(s,running,data);seq=(seq+1) and 255}
                     previous=route.cue;last=now;requested=false
                     message=if(shownAt>0 && now-shownAt<15000)"Watch confirmed · "+route.cue.label

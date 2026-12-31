@@ -1,8 +1,8 @@
-# Orbit Studio 0.8.0 and Orbit 05
+# Orbit Studio 0.8.1 and Orbit 05
 
 [Setup, limitations and recovery](orbit/SETUP.md)
 
-Install Orbit-Studio-0.8.0-9.apk over the previous signed version. Use Apps for the new watch packages.
+Install Orbit-Studio-0.8.1-10.apk over the previous signed version. Use Watch → My devices → Direct pairing to pair the watch from Studio. Use Apps for the watch packages.
 
 ## Studio and watch app updates
 

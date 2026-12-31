@@ -295,6 +295,18 @@ class NotificationWatcher : NotificationListenerService() {
     companion object {
         @Volatile private var live: NotificationWatcher? = null
 
+        internal fun ringing(c:Context):RingActions?=runCatching {
+            val dialer=c.getSystemService(android.telecom.TelecomManager::class.java).defaultDialerPackage ?:return null
+            val calls=live?.activeNotifications?.filter { it.packageName==dialer && it.notification.category==Notification.CATEGORY_CALL } ?:return null
+            val sbn=calls.singleOrNull() ?:return null
+            val actions=sbn.notification.actions.orEmpty().filter{it.actionIntent?.creatorPackage==dialer}
+            fun intent(n:Int)=actions.singleOrNull { callAction(it.title?.toString().orEmpty())==n }?.actionIntent
+            val answer=intent(1)?:return null
+            val decline=intent(2)?:return null
+            if(answer==decline)return null
+            RingActions(sbn.key,answer,decline)
+        }.getOrNull()
+
         internal fun navigation():RideDrive? {
             val listener=live ?: return null
             val all=runCatching{listener.activeNotifications}.getOrNull() ?: return null

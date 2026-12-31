@@ -1,3 +1,7 @@
+The optional Orbit call screen checks active default-dialer call notifications and uses their Answer or Reject actions only on a matching watch tap. Android notification access is broad. The call screen transmits a temporary call identifier to the watch and does not send caller names or numbers. No call log, microphone or contacts permission is needed for this feature. The separate Bluetooth call audio path is managed by Android.
+
+Direct pairing in Studio 0.8.1 scans nearby Bluetooth devices when requested. Studio stores the selected Bluetooth address and watch credentials encrypted on this phone for reconnects. The display name and a hashed watch identifier are held in private preferences. Device selection does not upload scan results.
+
 Studio 0.8 adds optional notification-based navigation. Active route text, playback metadata, low-resolution art and locally imported timed text can be shared over Bluetooth with the watch. Android grants broad notification access. Revoke it in Android settings to disable those features. Rambler local sync stores audio and transcripts on this phone until deleted. On-device speech processing needs an installed provider. Sharing exports data to the destination you choose. Daily reminder notifications may be visible on the lock screen or mirrored by another app. Health Connect access was removed.
 
 **Orbit Android fork** — Aptabase reporting is disabled. Studio checks public GitHub releases and the Orbit app catalog during app use and periodically for requested update alerts. GitHub receives standard network request metadata. No watch data or account token is sent with those requests. Orbit firmware selection and checksum verification happen on the phone. The selected image is sent to the watch over Bluetooth only after approval. The original FMC policy follows for reference.
@@ -68,3 +72,7 @@ goes to the watch.
 ## Contact
 
 Questions: open an issue at https://github.com/fmctools/companion/issues.
+
+## Orbit Music
+
+With media access enabled, Studio can send track details, low-resolution art and timed text to your watch over Bluetooth. Live lyrics is off by default. Enabling it sends the track title, artist, album when available and duration to LRCLIB over HTTPS to look up timed text. This needs no Spotify credentials. Automatic results stay in memory. A manually imported track is stored locally.

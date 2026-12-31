@@ -28,6 +28,7 @@
 
     <!-- App names for the notifications service, and RecognitionService for Android 11+ SpeechRecognizer. -->
     <queries>
+        <intent><action android:name="android.intent.action.DIAL" /><data android:scheme="tel" /></intent>
         <package android:name="com.chaoslab.vela" />
         <package android:name="com.arunk140.vela" />
         <package android:name="app.vela" />

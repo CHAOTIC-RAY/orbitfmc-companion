@@ -26,6 +26,8 @@ import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.util.TimeZone
 import tools.fmc.companion.wire.Cmd
+import tools.fmc.companion.wire.StockSession
+import tools.fmc.companion.wire.hexOrNull
 import tools.fmc.companion.wire.KSession
 import tools.fmc.companion.wire.Status
 import tools.fmc.companion.wire.WireError
@@ -97,6 +99,7 @@ class RpcService : Service() {
     }
 
     override fun onDestroy() {
+        DirectState.message="Bridge stopped"
         scope.cancel()
         super.onDestroy()
     }
@@ -109,6 +112,12 @@ class RpcService : Service() {
             val link = BleLink(this)
             try {
                 link.connect()
+                if(directEnabled(this)) stockAccess.withLock {
+                    DirectState.message="Authenticating"
+                    val auth=store["stock-${link.watchId}"]?.let(::hexOrNull) ?: error("Pair again")
+                    val stock=StockSession(link)
+                    try {stock.authenticate(auth)} finally {stock.inbox.close()}
+                }
                 val account = "k-${link.watchId}"
                 val session = kLock.withLock {
                     try {
@@ -122,17 +131,20 @@ class RpcService : Service() {
                 WatchLink.back.tryEmit(Unit)
                 val figos = kLock.withLock { runsFigos(session) }
                 live = session
+                if(directEnabled(this))DirectState.message="Connected"
                 retry=3000L
                 Log.i(TAG, "listening")
                 DevLog.log(this, if (figos) "listening (figOS)" else "listening")
                 val id=link.watchId ?: continue
                 kotlinx.coroutines.coroutineScope {
-                    val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id) } else null
-                    try { listen(session,phone,figos,id) } finally { ride?.cancel() }
+                    val ringer=WatchRing()
+                    val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id,ringer) } else null
+                    try { listen(session,phone,figos,id,ringer) } finally { ride?.cancel() }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if(directEnabled(this))DirectState.message=if(e is tools.fmc.companion.wire.UploadError.AuthFailed)"Pair again" else "Retrying connection"
                 Log.w(TAG, "link: ${e.message}")
                 DevLog.log(this, "link: ${e.message}")
             } finally {
@@ -146,14 +158,14 @@ class RpcService : Service() {
     /** false when the watch doesn't answer, as on stock firmware. */
     private suspend fun runsFigos(s: KSession) = try { isFigos(s) } catch (_: WireError.Timeout) { false }
 
-    private suspend fun listen(s: KSession, phone: PhoneServices, figos: Boolean, watchId:String) {
+    private suspend fun listen(s: KSession, phone: PhoneServices, figos: Boolean, watchId:String,ringer:WatchRing) {
         // slot → package. ponytail: read once per session (INFO drops an install in progress, so not per request);
         // an app installed into a used slot while this runs keeps the old name until the next reconnect.
         val names = mutableMapOf<Int, String>()
         val push = PushTarget()
         val card = CardSchedule()
         val recorder=ClipReceiver()
-        val music=Music8()
+        val music=Music8(CoroutineScope(currentCoroutineContext()))
         val caller = FigosCaller() // figOS's apps have no slots
         val clock = FigosClock()
         while (true) {
@@ -169,10 +181,14 @@ class RpcService : Service() {
                 kLock.withLock { s.ping() } // registers again (a rebooted watch forgets us) and throws on a dead link
                 continue
             }
+            if(!figos && m.size==11 && Ride.owns(slot) && m[0].toInt()==67 && m[1].toInt()==56){
+                if(kLock.withLock{packageIn(s,slot)}=="vela-nav")ringer.tap(this,watchId,m)
+                continue
+            }
             if (!figos && m.size==3 && m[0].toInt()==110 && m[1].toInt()==49){Ride.event(slot,m);continue}
             if(!figos && m.size==4 && m[0].toInt()==77 && m[1].toInt()==56){
                 val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
-                if(pkg=="orbit-player" && Grants(this).of(pkg)["media"]==true && osAllows(this,"media")){
+                if((pkg=="orbit-player" && Grants(this).of(pkg)["media"]==true && osAllows(this,"media")) || (pkg=="vela-nav" && Ride.owns(slot) && Ride.autoMusic(this,watchId))){
                     val reply=runCatching{music.reply(this,m)}.getOrNull()
                     if(reply!=null) kLock.withLock{s.call(Cmd.MSG,byteArrayOf(slot.toByte())+reply,3000)}
                 }

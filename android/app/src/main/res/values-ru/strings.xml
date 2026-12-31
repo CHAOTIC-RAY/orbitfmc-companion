@@ -66,7 +66,6 @@
 
     <string name="downloading_update">Скачивается %1$s…</string>
     <string name="update_to">Обновить до %1$s</string>
-    <string name="watch_footer">Держите часы подключёнными в Nothing X.</string>
     <string name="faces_read_failed">Не удалось прочитать циферблаты на часах: %1$s</string>
     <string name="faces_change_failed">Не удалось изменить циферблаты на часах: %1$s</string>
     <string name="delete_face_title">Удалить %1$s?</string>
@@ -208,7 +207,6 @@
     <string name="check_for_updates">Проверить обновления</string>
 
     <string name="ble_off">Bluetooth выключен.</string>
-    <string name="ble_no_watch">Часы не найдены. Откройте Nothing X и проверьте, что часы подключены.</string>
     <string name="ble_missing">Эти часы не предоставляют нужные сервисы.</string>
     <string name="ble_dropped">Часы отключились.</string>
     <string name="ble_not_taken">Часы не приняли запрос.</string>

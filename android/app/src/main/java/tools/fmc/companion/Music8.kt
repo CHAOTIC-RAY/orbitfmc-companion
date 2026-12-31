@@ -26,7 +26,8 @@ internal fun timedLines(s:String):List<Pair<Long,String>> {
         }
     }.sortedBy{it.first}.toList()
 }
-internal class Music8 {
+internal class Music8(scope:CoroutineScope) {
+    private val liveText=LiveLyrics(scope)
     private var last=""
     private var image:Bitmap?=null
     private var cover=byteArrayOf()
@@ -72,7 +73,15 @@ internal class Music8 {
             }
         }
         val prefs=c.musicPrefs()
-        val raw=if(key.isNotBlank() && key==prefs.getString("song",null))prefs.getString("lrc","").orEmpty() else ""
+        val local=if(key.isNotBlank() && key==prefs.getString("song",null))prefs.getString("lrc","").orEmpty() else ""
+        val titleText=m?.getString(MediaMetadata.METADATA_KEY_TITLE)?:m?.description?.title?.toString().orEmpty()
+        val artistText=m?.getString(MediaMetadata.METADATA_KEY_ARTIST)?:m?.description?.subtitle?.toString().orEmpty()
+        val album=m?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        val length=(m?.getLong(MediaMetadata.METADATA_KEY_DURATION)?:0)/1000
+        val lookup=if(local.isBlank() && prefs.getBoolean("lyrics",false) && titleText.isNotBlank() && artistText.isNotBlank())
+            SongInfo(titleText,artistText,album,length) else null
+        val online=liveText.read(lookup,SystemClock.elapsedRealtime())
+        val raw=local.ifBlank{online}
         if(raw!=source){source=raw;lines=timedLines(raw)}
         val pos=state?.let{it.position+if(playing && it.lastPositionUpdateTime>0)((SystemClock.elapsedRealtime()-it.lastPositionUpdateTime)*it.playbackSpeed).toLong() else 0L}?:0L
         fun txt(v:CharSequence?,n:Int)=v?.toString().orEmpty().map{if(it in ' '..'~')it else ' '}.joinToString("").take(n).toByteArray()
@@ -83,7 +92,7 @@ internal class Music8 {
             if(prefs.getBoolean("back",false))1 else 0,if(cover.isEmpty())0 else id.toByte(),title.size.toByte(),artist.size.toByte())+title+artist+line
     }
 }
-@Composable internal fun MusicOptions(c:Context,s:MediaController?,tick:Long){
+@Composable internal fun MusicOptions(c:Context,s:MediaController?,tick:Long,model:AppModel){
     val p=c.musicPrefs()
     var back by remember{mutableStateOf(p.getBoolean("back",false))}
     val am=c.getSystemService(AudioManager::class.java)
@@ -95,6 +104,20 @@ internal class Music8 {
         Text("Double press to exit Music",Modifier.weight(1f))
         Switch(back,{back=it;p.edit().putBoolean("back",it).apply()})
     }
+    var lyrics by remember{mutableStateOf(p.getBoolean("lyrics",false))}
+    val id=model.loader?.watchId
+    var auto by remember{mutableStateOf(p.getString("auto",null))}
+    val ready=id!=null && model.loader?.apps?.values?.any{it.name=="vela-nav" && it.version>=5}==true
+    Row(verticalAlignment=Alignment.CenterVertically){
+        Text("Live lyrics",Modifier.weight(1f))
+        Switch(lyrics,{lyrics=it;p.edit().putBoolean("lyrics",it).apply()})
+    }
+    Text("Look up timed lines on LRCLIB using title, artist, album and duration. No Spotify login or lyric files needed.",color=muted)
+    Row(verticalAlignment=Alignment.CenterVertically){
+        Text("Open Now Playing",Modifier.weight(1f))
+        Switch(auto!=null && (auto==id || id==null),{auto=if(it)id else null;p.edit().putString("auto",auto).apply()},enabled=ready||auto!=null)
+    }
+    Text("From the clock on Orbit 05 with Vela Nav 5 installed. Check watch after updating.",color=muted)
     var key by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
     var note by remember{mutableStateOf("")}
     val scope=rememberCoroutineScope()
