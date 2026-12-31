@@ -18,3 +18,18 @@ In Watch → Health, enable Allow watch sync for this watch. Open Orbit Health o
 Health Connect is a separate optional read-only source on Android 14+. It needs another app to populate it. Phone records do not confirm watch sync. Sleep shows session duration. The alarm shortcut opens the phone clock.
 
 Keep Nothing X for initial setup, native notification mirroring, sports configuration, automatic health history, and any stock watch features missing here. This build does not import Nothing X history or implement standalone pairing.
+
+## Return to stock from Orbit 05
+
+Only use the offline option on a CMF Watch Pro 2 running Orbit 05 on the 1.0.0.73 base with stub 54. Confirm this under Settings → About on the watch. Studio can check the board, stub and watch identity. It cannot reliably distinguish all forks running the same stub.
+
+1. Sync important data and back up custom faces. Select a built-in face and remove incompatible Watch 3 Pro faces. In Studio → Watch → Widgets, remove all app pages and app tiles including Orbit Home and save the layout to the watch. Stock has no handler for them.
+2. Charge both devices, close Nothing X, keep Bluetooth on and keep the phone close. Keep the devices paired.
+3. Open Watch → Check watch → Firmware → Restore stock. Review the warnings before pressing Install. Keep Studio open and wait for the restart and reconnect. Do not disconnect during transfer.
+4. Check Settings → About for 1.0.0.73 and verify the stock app list. The custom launcher and FMC apps will no longer run. This does not erase all app files or guarantee that settings survive. Reopen Nothing X after the transfer.
+
+The offline path verifies a 56,903,752-byte stock image with SHA-256 30903fc8ce6db4f8860bb554366635db3d2bcbb2d43827b3b50fbbac22b59353. It requires a functioning watch that still boots and connects. It cannot recover a dead bootloader or guarantee against power loss.
+
+## Rebuild
+
+Use the signed Studio 0.7.1 APK as the source of both assets. Extract assets/orbit-wp2.bin and assets/wp2-restore.bin to android/app/src/main/assets/ before building. Both are excluded from git. The release workflow verifies the exact stock reconstruction and needs an initial signed Studio 0.7.1 release.

@@ -1,4 +1,6 @@
 package tools.fmc.companion
+import tools.fmc.companion.wire.cards
+import tools.fmc.companion.wire.CardFormat
 
 import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
@@ -102,7 +104,7 @@ object FirmwareModel {
      * and its live record share; [stub]: STUB_VERSION for the patched firmware.
      */
     class Release(val kind: String, val line: String, val name: String, val version: String, val stub: Long, val file: String, val changelog: List<Note> = emptyList(),
-        val orbit: OrbitSelection? = null, val targetId: String? = null)
+        val orbit: OrbitSelection? = null, val targetId: String? = null, val restore:Boolean = false)
 
     /** One release's notes (`firmwares.changelog`, newest first); [stub] for the patched firmware, none for the App Loader. */
     class Note(val version: String, val stub: Long?, val notes: String)
@@ -246,6 +248,7 @@ object FirmwareModel {
     fun switchWarnings(fw: Release, state: LoaderState?): List<String> = listOfNotNull(
         if (fw.orbit != null) "${fw.orbit.build.title} • Watch Pro 2 • 1.0.0.73 • Stub 54\n${fw.orbit.source}\nVerified SHA-256 ${fw.orbit.build.sha.take(8)}…${fw.orbit.build.sha.takeLast(8)}. Confirm the base version in About. Experimental firmware can permanently disable the watch. Back up your data and select a built-in face. Recovery is uncertain." else null,
         if (fw.orbit == null && fw.kind == "custom" && (fw.line != line || state == null)) str(R.string.fw_custom_warning, fw.name) else null,
+        if (fw.restore) "Restore original 1.0.0.73 only from Watch Pro 2 Orbit 05 on base 1.0.0.73. Check Settings → About first. Switch to a built-in face, remove custom widget pages and sync your data. Orbit and FMC apps will stop working. Interrupted transfers can leave the watch unusable." else null,
         if (fw.kind == "stock" || fw.stub < (state?.stub?.version ?: 0)) str(R.string.fw_rollback_warning) else null,
     )
 
@@ -331,7 +334,10 @@ object FirmwareModel {
      */
     private suspend fun send(context: Context, model: AppModel, fw: Release) {
         update = Update.Downloading(null, null)
-        val image = if (fw.orbit != null) {
+        val image = if (fw.restore) {
+            require(fw.kind=="stock" && fw.stub==0L && fw.targetId==StockRestore.target(model.loader))
+            withContext(Dispatchers.IO){ StockRestore.read(context) }
+        } else if (fw.orbit != null) {
             require(fw.targetId == OrbitImage.target(model.loader)) { "Watch changed. Check the connected watch." }
             withContext(Dispatchers.IO) { OrbitFeed.read(context, fw.orbit.build) }
         } else download(fw.file) { fraction, bytes ->
@@ -345,11 +351,12 @@ object FirmwareModel {
         try {
             withStockSession(context, model.store, before = {
                 checkOtaTarget(info, it.watchName)
-                if (fw.orbit != null) {
+                if (fw.orbit != null || fw.restore) {
                     require(it.watchId == fw.targetId) { "Connected watch changed. Transfer cancelled." }
                 }
             }) { session, _ ->
                 update = Update.Sending(null, System.currentTimeMillis())
+                if (fw.restore) StockRestore.checkPages(session.cards(CardFormat.PRO2))
                 session.flashFirmware(image) { p ->
                     (update as? Update.Sending)?.let { s ->
                         update = Update.Sending(p, if (s.percent == null) System.currentTimeMillis() else s.started)
@@ -451,6 +458,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
             problem = null
             try {
                 val watchId = OrbitImage.target(model.loader)
+                withContext(Dispatchers.IO) { StockRestore.read(context).size }
                 val selection = withContext(Dispatchers.IO) { OrbitFeed.latest(context) }
                 if (fm.update == null && fm.loaderProgress == null && watchId == OrbitImage.target(model.loader)) {
                     preflight = FirmwareModel.Release("custom", OrbitImage.LINE, selection.build.title, "1.0.0.73-orbit",
@@ -500,7 +508,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                                 // Nothing X back on the link is the usual reason a connect fails: the checklist again
                                 PrimaryButton(stringResource(R.string.try_again)) {
                                     val fw = fm.updating
-                                    if (fw != null) { if (fw.orbit != null || update.at == FirmwareModel.Update.Step.Connect) preflight = fw else install(fw) }
+                                    if (fw != null) { if (fw.orbit != null || fw.restore || update.at == FirmwareModel.Update.Step.Connect) preflight = fw else install(fw) }
                                 }
                                 SecondaryButton(stringResource(R.string.not_now)) { fm.dismissUpdate() }
                             }
@@ -528,6 +536,15 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                             checkOrbit()
                         }
                         problem?.let { Problem(it) }
+                    }
+                }
+                item {
+                    val target=runCatching { StockRestore.target(state) }.getOrNull()
+                    Section(footer="Offline copy for Orbit 05 on Watch Pro 2 only. The watch must still boot and connect. Back up data and select a built-in face first.") {
+                        ReleaseHeader(painterResource(R.drawable.ic_memory), "Original firmware", "Watch Pro 2 · 1.0.0.73")
+                        OutlinedButton({
+                            preflight=FirmwareModel.Release("stock","stock:1.0.0.73","Stock","1.0.0.73",0L,"",targetId=target,restore=true)
+                        },enabled=connected && target!=null && !reading && fm.loaderProgress==null){Text("Restore stock")}
                     }
                 }
                 val fw = fm.firmware

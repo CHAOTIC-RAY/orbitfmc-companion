@@ -23,11 +23,16 @@ def firmware(apk):
         fw=z.read('assets/orbit-wp2.bin')
     require(hashlib.sha256(fw).hexdigest()==sha,'Wrong embedded firmware')
     return fw
+def restore_prefix(apk,fw):
+    with zipfile.ZipFile(apk) as z:
+        prefix=z.read('assets/wp2-restore.bin')
+    require(len(prefix)==1320448 and hashlib.sha256(prefix+fw[1614336:]).hexdigest()=='30903fc8ce6db4f8860bb554366635db3d2bcbb2d43827b3b50fbbac22b59353','Invalid stock recovery assets. Seed with Studio 0.7.1 or later.')
+    return prefix
 def verify(apk):
     require('certificate SHA-256 digest: '+CERT in run('apksigner','verify','--print-certs',apk),'Wrong APK signer')
     version=PAT.fullmatch(apk.name)[1]
     require(f"name='mv.chaoticray.orbit.studio' versionCode='{code(apk)}' versionName='{version}'" in run('aapt','dump','badging',apk),'APK identity mismatch')
-    firmware(apk)
+    restore_prefix(apk,firmware(apk))
     files=[apk, ROOT/'Orbit-apps.txt']
     rows=files[1].read_text().splitlines()
     require(rows[0]=='OrbitApps1','Invalid watch manifest')
@@ -54,7 +59,12 @@ def main(op):
                 gh('release','download',tag,'-p',max(names,key=lambda n:code(Path(n))),'-D',str(DIST))
                 break
         require(apks(),'Publish the initial signed Studio APK before the first automatic release.')
-        Path('android/app/src/main/assets/orbit-wp2.bin').write_bytes(firmware(apks()[-1]))
+        assets=Path('android/app/src/main/assets')
+        source=apks()[-1]
+        fw=firmware(source)
+        prefix=restore_prefix(source,fw)
+        (assets/'orbit-wp2.bin').write_bytes(fw)
+        (assets/'wp2-restore.bin').write_bytes(prefix)
         return
     apk=apks()[-1]
     if op=='--next':

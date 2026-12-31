@@ -9,3 +9,4 @@ local.mk
 keystore.properties
 *.jks
 /android/app/src/main/assets/orbit-wp2.bin
+/android/app/src/main/assets/wp2-restore.bin

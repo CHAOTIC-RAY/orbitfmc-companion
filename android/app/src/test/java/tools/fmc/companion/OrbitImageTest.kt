@@ -1,4 +1,7 @@
 package tools.fmc.companion
+import tools.fmc.companion.wire.Card as WatchCard
+import tools.fmc.companion.wire.CardList
+import tools.fmc.companion.wire.CardWidget
 
 import java.io.File
 import tools.fmc.companion.wire.PackageHeader
@@ -43,5 +46,27 @@ class OrbitImageTest {
         assertFailsWith<IllegalArgumentException> { OrbitImage.read(bad.inputStream()) }
         val extra = java.io.SequenceInputStream(file.inputStream(), byteArrayOf(0).inputStream())
         assertFailsWith<IllegalArgumentException> { extra.use(OrbitImage::read) }
+    }
+}
+
+class RestoreTest {
+    @Test fun refuseAppPages(){
+        StockRestore.checkPages(CardList(false,listOf(WatchCard.View(20))))
+        for(page in listOf(WatchCard.View(248),WatchCard.View(271),WatchCard.Widgets(listOf(CardWidget(64,1))))) assertFails { StockRestore.checkPages(CardList(false,listOf(page))) }
+    }
+    @Test fun rollbackTarget(){
+        val ok=LoaderState(Stub(54,4),null,emptyMap(),watchId="watch")
+        assertEquals("watch",StockRestore.target(ok))
+        for(s in listOf(null,ok.copy(watchId=null),ok.copy(figos=true),ok.copy(stub=Stub(54,4,2)),ok.copy(stub=Stub(55,4))))assertFails{StockRestore.target(s)}
+    }
+    @Test fun exactStock(){
+        val path=System.getenv("ORBIT_TEST_IMAGE")
+        assumeTrue(!path.isNullOrBlank())
+        val prefix=File("src/main/assets/wp2-restore.bin").readBytes()
+        fun load()=File(requireNotNull(path)).inputStream().use{StockRestore.assemble(prefix.inputStream(),it)}
+        assertEquals(56903752,load().size)
+        prefix[10000]=prefix[10000].inc()
+        assertFails{load()}
+        assertFails{StockRestore.assemble(byteArrayOf().inputStream(),byteArrayOf().inputStream())}
     }
 }
