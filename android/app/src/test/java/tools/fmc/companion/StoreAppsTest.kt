@@ -7,6 +7,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StoreAppsTest {
+    @Test fun includesAppsPublishedBeyondFirstPage() = kotlinx.coroutines.runBlocking {
+        val pages = mutableListOf<Int>()
+        val all = StoreApps.readPages { page ->
+            pages += page
+            """{"totalPages":2,"items":[{"id":"$page","slug":"watch-$page","collectionId":"c","name":"App $page"}]}"""
+        }
+        assertEquals(listOf(1, 2), pages)
+        assertEquals("App 2", all["watch-2"]?.name)
+    }
+
     @Test
     fun matchesBySlugOrNameAndSkipsSvg() {
         val m = StoreApps.parse("""{"items":[

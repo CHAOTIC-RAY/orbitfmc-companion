@@ -33,6 +33,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.pluralStringResource
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -99,7 +104,8 @@ object FirmwareModel {
      * [kind]: `patched` (FMC), `custom` (Cinder and the like), `stock` or `loader`; [line]: `firmwareLine`, which a draft
      * and its live record share; [stub]: STUB_VERSION for the patched firmware.
      */
-    class Release(val kind: String, val line: String, val name: String, val version: String, val stub: Long, val file: String, val changelog: List<Note> = emptyList())
+    class Release(val kind: String, val line: String, val name: String, val version: String, val stub: Long, val file: String, val changelog: List<Note> = emptyList(),
+        val orbitUri: Uri? = null, val targetId: String? = null)
 
     /** One release's notes (`firmwares.changelog`, newest first); [stub] for the patched firmware, none for the App Loader. */
     class Note(val version: String, val stub: Long?, val notes: String)
@@ -241,7 +247,8 @@ object FirmwareModel {
      * Watch 3 Pro faces under older firmware (fmc.tools' rollbackRisk). None for an update within the line.
      */
     fun switchWarnings(fw: Release, state: LoaderState?): List<String> = listOfNotNull(
-        if (fw.kind == "custom" && (fw.line != line || state == null)) str(R.string.fw_custom_warning, fw.name) else null,
+        if (fw.orbitUri != null) "Orbit 02 • Watch Pro 2 • 1.0.0.73 • Stub 54\nVerified SHA-256 149efca5…c76324ca. Confirm the base version in About. Experimental firmware can permanently disable the watch. Back up your data and select a built-in face. Recovery is uncertain." else null,
+        if (fw.orbitUri == null && fw.kind == "custom" && (fw.line != line || state == null)) str(R.string.fw_custom_warning, fw.name) else null,
         if (fw.kind == "stock" || fw.stub < (state?.stub?.version ?: 0)) str(R.string.fw_rollback_warning) else null,
     )
 
@@ -299,7 +306,7 @@ object FirmwareModel {
      * leaving the page doesn't cut it short. Once sent, its line is the one updates come from.
      */
     suspend fun installFirmware(context: Context, model: AppModel, fw: Release) {
-        if (update?.running == true) return
+        if (update?.running == true || loaderProgress != null) return
         updating = fw
         try {
             send(context, model, fw)
@@ -327,7 +334,10 @@ object FirmwareModel {
      */
     private suspend fun send(context: Context, model: AppModel, fw: Release) {
         update = Update.Downloading(null, null)
-        val image = download(fw.file) { fraction, bytes ->
+        val image = if (fw.orbitUri != null) {
+            require(fw.targetId == OrbitImage.target(model.loader)) { "Watch changed. Check the connected watch." }
+            readOrbit(context, fw.orbitUri)
+        } else download(fw.file) { fraction, bytes ->
             if (update is Update.Downloading) update = Update.Downloading(fraction, bytes)
         }
         // 57 MB of CRCs: off the main thread
@@ -336,7 +346,12 @@ object FirmwareModel {
         val services = model.services
         if (services) RpcService.stop(context)
         try {
-            withStockSession(context, model.store, before = { checkOtaTarget(info, it.watchName) }) { session, _ ->
+            withStockSession(context, model.store, before = {
+                checkOtaTarget(info, it.watchName)
+                if (fw.orbitUri != null) {
+                    require(it.watchId == fw.targetId) { "Connected watch changed. Transfer cancelled." }
+                }
+            }) { session, _ ->
                 update = Update.Sending(null, System.currentTimeMillis())
                 session.flashFirmware(image) { p ->
                     (update as? Update.Sending)?.let { s ->
@@ -431,6 +446,28 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     // the release the checklist before an install is for
     var preflight by remember { mutableStateOf<FirmwareModel.Release?>(null) }
     var notes by remember { mutableStateOf<List<FirmwareModel.Note>?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val pickOrbit = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !reading && fm.update == null) scope.launch {
+            reading = true
+            problem = null
+            try {
+                val watchId = OrbitImage.target(model.loader)
+                readOrbit(context, uri)
+                if (fm.update == null && fm.loaderProgress == null && watchId == OrbitImage.target(model.loader)) {
+                    preflight = FirmwareModel.Release("custom", OrbitImage.LINE, "Orbit 02", "1.0.0.73-orbit",
+                        OrbitImage.STUB, "", orbitUri = uri, targetId = watchId)
+                } else problem = "Watch state changed. Select the file again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = e.message ?: "Cannot read firmware file."
+            } finally {
+                reading = false
+            }
+        }
+    }
     var othersOpen by remember { mutableStateOf(false) }
     notes?.let { NotesDialog(it) { notes = null } }
     // the model's scope: leaving the page doesn't cut the update short
@@ -466,7 +503,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                                 // Nothing X back on the link is the usual reason a connect fails: the checklist again
                                 PrimaryButton(stringResource(R.string.try_again)) {
                                     val fw = fm.updating
-                                    if (fw != null) { if (update.at == FirmwareModel.Update.Step.Connect) preflight = fw else install(fw) }
+                                    if (fw != null) { if (fw.orbitUri != null || update.at == FirmwareModel.Update.Step.Connect) preflight = fw else install(fw) }
                                 }
                                 SecondaryButton(stringResource(R.string.not_now)) { fm.dismissUpdate() }
                             }
@@ -484,6 +521,18 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                     }
                 }
             } else {
+                item {
+                    val ready = connected && runCatching { OrbitImage.target(state) }.isSuccess
+                    Section(footer = if (ready) "Only the verified Orbit 02 image is accepted. Review before installing."
+                        else "Connect a Watch Pro 2 running FMC stub 54 and refresh the watch status.") {
+                        ReleaseHeader(painterResource(R.drawable.ic_memory), "Orbit 02", "Watch Pro 2 · 1.0.0.73")
+                        PrimaryButton(if (reading) "Checking firmware…" else "Choose Orbit .bin",
+                            enabled = ready && !reading && fm.loaderProgress == null) {
+                            pickOrbit.launch(arrayOf("*/*"))
+                        }
+                        problem?.let { Problem(it) }
+                    }
+                }
                 val fw = fm.firmware
                 if (fw != null && (fm.firmwareUpdate(state) || (state == null && connected && fw.kind != "stock"))) item {
                     Section(footer = stringResource(R.string.fw_card_footer)) {
@@ -586,6 +635,13 @@ private fun heroContent(model: AppModel, state: LoaderState?, connected: Boolean
     val dim = Color.White.copy(alpha = 0.6f)
     val context = LocalContext.current
     fun mb(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
+    if (fm.updating?.orbitUri != null) {
+        if (fm.update is FirmwareModel.Update.Downloading)
+            return HeroContent(Panel.Spinner, "Verifying Orbit 02", "Rechecking file before connecting")
+        if (fm.update is FirmwareModel.Update.Done)
+            return HeroContent(Panel.Symbol(Icons.Default.Check, Fmc.success), "Watch reconnected",
+                "Stub 54 detected. Confirm 1.0.0.73-orbit in Settings → About.")
+    }
     when (val u = fm.update) {
         is FirmwareModel.Update.Downloading -> return HeroContent(Panel.Progress(u.fraction?.toFloat(), Icons.Default.KeyboardArrowDown),
             stringResource(R.string.fw_hero_downloading),
@@ -740,7 +796,7 @@ private fun Problem(text: String) = Row(horizontalArrangement = Arrangement.spac
 @Composable
 private fun PreflightSheet(update: Boolean, warnings: List<String>, dismiss: () -> Unit, install: () -> Unit) =
     ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Text(stringResource(if (update) R.string.fw_before_title else R.string.fw_before_install_title),
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             // what a switch costs, first
@@ -825,4 +881,9 @@ internal suspend fun withWatchSession(context: Context, model: AppModel, body: s
         link.disconnect()
         if (services) RpcService.start(context)
     }
+}
+
+private suspend fun readOrbit(context: Context, uri: Uri): ByteArray = withContext(Dispatchers.IO) {
+    require(uri.scheme == "content") { "Select the firmware through Android Files." }
+    requireNotNull(context.contentResolver.openInputStream(uri)) { "Cannot open firmware." }.use(OrbitImage::read)
 }

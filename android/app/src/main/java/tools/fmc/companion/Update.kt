@@ -33,7 +33,7 @@ object AppUpdate {
 
     /** Debug builds are signed with a per-machine key and can't take a release APK, so they skip the check. */
     suspend fun check() {
-        if (BuildConfig.DEBUG) return
+        if (BuildConfig.DEBUG || BuildConfig.APPLICATION_ID != "tools.fmc.companion") return
         // ponytail: the last 10 releases, unauthenticated (60 requests an hour per IP), once per launch
         val releases = runCatching { JSONArray(http("GET", "https://api.github.com/repos/fmctools/companion/releases?per_page=10")) }
             .getOrNull() ?: return

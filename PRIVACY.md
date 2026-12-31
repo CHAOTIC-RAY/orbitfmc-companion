@@ -1,3 +1,5 @@
+**Orbit Android fork** — Aptabase reporting is disabled. Orbit firmware selection and checksum verification happen on the phone. The selected image is sent to the watch over Bluetooth only after approval. The original FMC policy follows for reference.
+
 # FMC Companion privacy policy
 
 Last updated: December 28, 2026

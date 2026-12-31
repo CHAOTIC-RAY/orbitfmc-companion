@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name" translatable="false">FMC Companion</string>
+    <string name="app_name" translatable="false">Orbit Companion</string>
 
     <!-- Tabs and common -->
     <string name="watch_faces">Watch faces</string>

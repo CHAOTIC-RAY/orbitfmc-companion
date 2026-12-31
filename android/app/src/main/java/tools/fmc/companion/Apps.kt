@@ -255,10 +255,11 @@ object StoreApps {
     suspend fun load() {
         if (loaded) return
         val filter = URLEncoder.encode("published = true", "UTF-8")
-        val body = runCatching {
-            http("GET", "$FMC/api/collections/apps/records?filter=$filter&perPage=200&fields=id,collectionId,slug,name,icon,package,summary,description,author,version,abi,source,device,created,updated,downloads,screenshots")
+        byKey = runCatching {
+            readPages { page ->
+                http("GET", "$FMC/api/collections/apps/records?filter=$filter&sort=id&page=$page&perPage=200")
+            }
         }.getOrNull() ?: return
-        byKey = parse(body)
         loaded = true
         // ponytail: one 64-byte request per store app, a few dozen at most; a version field with the header's u32 on
         // the store record would make this one request
@@ -266,6 +267,17 @@ object StoreApps {
             all.map { l -> async { l.pkg?.let { runCatching { parseHeader(download(it, 64)) }.getOrNull() }?.let { l.slug to it } } }
                 .awaitAll().filterNotNull().toMap()
         }
+    }
+
+    // Join pages before resolving name collisions so later slugs keep priority.
+    internal suspend fun readPages(fetch: suspend (Int) -> String): Map<String, Listing> {
+        val first = JSONObject(fetch(1))
+        val items = first.getJSONArray("items")
+        for (page in 2..first.optInt("totalPages", 1)) {
+            val more = JSONObject(fetch(page)).getJSONArray("items")
+            repeat(more.length()) { items.put(more.getJSONObject(it)) }
+        }
+        return parse(first.toString())
     }
 
     /** slug and name, lowercased → listing. A slug always wins and a figOS app never takes a name from another: both

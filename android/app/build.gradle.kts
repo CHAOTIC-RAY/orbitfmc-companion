@@ -11,13 +11,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "tools.fmc.companion"
+        applicationId = "mv.chaoticray.orbit"
         // Android 12: BLUETOOTH_SCAN/CONNECT without the location permission.
         minSdk = 31
         targetSdk = 36
         // CI passes -PversionCode/-PversionName (.github/workflows/android-release.yml): every release counts up
         versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
-        versionName = findProperty("versionName") as String? ?: "0.1.0"
+        versionName = findProperty("versionName") as String? ?: "0.2.0"
     }
 
     // The release key, outside the repo: android/keystore.properties (file, storePassword, keyAlias, keyPassword).
@@ -83,7 +83,6 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.coroutines.android)
     implementation(libs.markdown.m3)
-    implementation(libs.aptabase)
     implementation(libs.okhttp)
 
     testImplementation(libs.junit)
