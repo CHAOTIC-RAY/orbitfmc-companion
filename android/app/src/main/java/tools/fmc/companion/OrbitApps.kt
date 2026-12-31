@@ -75,7 +75,7 @@ fun OrbitWatchUpdates(model:AppModel){
     val scope=rememberCoroutineScope()
     var entries by remember{mutableStateOf(emptyList<OrbitItem>())}
     var message by remember{mutableStateOf("Checking GitHub…")}
-    var expanded by remember{mutableStateOf(false)}
+    var expanded by remember{mutableStateOf(true)}
     var serial by remember{mutableIntStateOf(0)}
     val loader=model.loader
     LaunchedEffect(serial){

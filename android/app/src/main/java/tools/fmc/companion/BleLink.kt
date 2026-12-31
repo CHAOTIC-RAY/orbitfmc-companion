@@ -90,6 +90,8 @@ class BleLink(private val context: Context) : Link {
             if (name in KNOWN) chars[name] = c
         }
         if (REQUIRED.any { it !in chars }) throw BleError.missing
+        context.getSharedPreferences("orbit-device",Context.MODE_PRIVATE).edit()
+            .putString("name",watchName).putString("id",watchId).apply()
         for (name in NOTIFIES) {
             val c = chars[name] ?: continue
             g.setCharacteristicNotification(c, true)

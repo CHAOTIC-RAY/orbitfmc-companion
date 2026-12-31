@@ -123,7 +123,7 @@ class RpcService : Service() {
                 live = session
                 Log.i(TAG, "listening")
                 DevLog.log(this, if (figos) "listening (figOS)" else "listening")
-                listen(session, phone, figos)
+                listen(session, phone, figos, link.watchId ?: continue)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -140,7 +140,7 @@ class RpcService : Service() {
     /** false when the watch doesn't answer, as on stock firmware. */
     private suspend fun runsFigos(s: KSession) = try { isFigos(s) } catch (_: WireError.Timeout) { false }
 
-    private suspend fun listen(s: KSession, phone: PhoneServices, figos: Boolean) {
+    private suspend fun listen(s: KSession, phone: PhoneServices, figos: Boolean, watchId:String) {
         // slot → package. ponytail: read once per session (INFO drops an install in progress, so not per request);
         // an app installed into a used slot while this runs keeps the old name until the next reconnect.
         val names = mutableMapOf<Int, String>()
@@ -164,6 +164,12 @@ class RpcService : Service() {
             val find = if (slot == SHELL_SLOT) parseFigosFind(m) else null
             if (find != null) {
                 ring(s, find)
+                continue
+            }
+            if (!figos && m.size>=3 && m[0]==79.toByte() && m[1]==49.toByte() && (m[2]==72.toByte() || m[2]==86.toByte())) {
+                val owner=names[slot] ?: kLock.withLock { packageIn(s,slot) }?.also{names[slot]=it} ?: continue
+                val reply=orbitPacket(this,watchId,owner,m)
+                if(reply!=null)kLock.withLock{s.send(reply)}
                 continue
             }
             val named = caller.packageOf(m)
@@ -318,6 +324,7 @@ class RpcService : Service() {
 
         /** The session of the running service. */
         @Volatile private var live: KSession? = null
+        fun connected()=live!=null
         private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private var told: Job? = null
 

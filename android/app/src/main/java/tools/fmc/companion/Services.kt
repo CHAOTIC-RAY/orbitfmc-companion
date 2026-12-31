@@ -99,10 +99,7 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
     }
 
     /** The session that plays, else the first one; needs the notification listener (osAllows "media"). */
-    private fun session(): android.media.session.MediaController? = runCatching {
-        context.getSystemService(android.media.session.MediaSessionManager::class.java)
-            .getActiveSessions(android.content.ComponentName(context, NotificationWatcher::class.java))
-    }.getOrNull()?.let { list -> list.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: list.firstOrNull() }
+    private fun session(): android.media.session.MediaController? = orbitSession(context)
 
     private fun nowPlaying(): NowPlaying? {
         val c = session() ?: return null
@@ -117,8 +114,8 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
         val pm = context.packageManager
         val app = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(c.packageName, 0)).toString() }.getOrDefault(c.packageName)
         return NowPlaying(playing, pos?.div(1000), dur?.div(1000), app,
-            m?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE).orEmpty(),
-            m?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty())
+            (m?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: m?.description?.title?.toString()).orEmpty(),
+            (m?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST) ?: m?.description?.subtitle?.toString()).orEmpty())
     }
 
     private fun control(action: Int) {

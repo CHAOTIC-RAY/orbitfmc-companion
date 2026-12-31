@@ -46,8 +46,8 @@ jobs:
           unset STORE PASSWORD KEYPASS ALIAS GH_TOKEN
           export ORBIT_TEST_IMAGE="$PWD/android/app/src/main/assets/orbit-wp2.bin"
           code=$(python3 orbit/publish.py --next)
-          (cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -PversionCode="$code" -PversionName="0.6.$code")
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/Orbit-Studio-0.6.$code-$code.apk"
+          (cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -PversionCode="$code" -PversionName="0.7.$code")
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Orbit-Studio-0.7.$code-$code.apk"
       - name: Publish verified APK and individual watch apps
         run: |
           export PATH="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -1):$PATH"

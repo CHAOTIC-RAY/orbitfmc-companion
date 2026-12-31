@@ -152,7 +152,7 @@ import tools.fmc.companion.wire.FaceVerdict
 
 /** Where the app is: a tab, and a face or the sign-in page on top of it. */
 class Nav {
-    var tab by mutableStateOf(0)
+    var tab by mutableStateOf(1)
     /** The catalog's pages over its grid: face ids, "user:<id>" for an author. */
     val pages = mutableStateListOf<String>()
     var face: String?
@@ -812,8 +812,11 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     var deleteError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     Column {
-        Bar("Orbit Studio")
+        var health by rememberSaveable { mutableStateOf(false) }
+        OrbitHeader(health){health=it}
+        if(health) { HealthDashboard(model,nav);return@Column }
         LazyColumn {
+            item { DeviceDashboard(model,nav,check,startServices){health=true} }
             AppUpdate.available?.let { r ->
                 item {
                     Section(footer = AppUpdate.error) {
