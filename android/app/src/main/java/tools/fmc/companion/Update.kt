@@ -120,10 +120,24 @@ class ReleaseJob:JobService(){
     companion object {
         private const val ID=50831
         fun schedule(c:Context) {
-            val s=c.getSystemService(JobScheduler::class.java)
-            if(!prefs(c).getBoolean("enabled",true)){s.cancel(ID);return}
-            if(s.getPendingJob(ID)==null)s.schedule(JobInfo.Builder(ID,ComponentName(c,ReleaseJob::class.java))
-                .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(12*3600000L).build())
+            // A rejected background job must never prevent Application.onCreate.
+            try {
+                val scheduler=c.getSystemService(JobScheduler::class.java) ?: return
+                if(!prefs(c).getBoolean("enabled",true)){
+                    scheduler.cancel(ID)
+                    return
+                }
+                if(scheduler.getPendingJob(ID)!=null)return
+                val job=JobInfo.Builder(ID,ComponentName(c,ReleaseJob::class.java))
+                    .setPersisted(true)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(12*3600000L)
+                    .build()
+                if(scheduler.schedule(job)!=JobScheduler.RESULT_SUCCESS)
+                    android.util.Log.w("OrbitUpdates","Background checks unavailable")
+            } catch(e:RuntimeException) {
+                android.util.Log.w("OrbitUpdates","Background checks unavailable",e)
+            }
         }
     }
     private var job:Job?=null
