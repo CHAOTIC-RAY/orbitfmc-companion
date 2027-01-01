@@ -2,7 +2,7 @@ name: Orbit releases
 on:
   push:
     branches: [main, orbit11-offline-areas]
-    paths: ['orbit/studio/release.json']
+    paths: ['orbit/studio/release.json', '.github/workflows/android-release.yml', 'orbit/release_studio.py']
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,5 +26,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          export PATH="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\\n' | sort -V | tail -1):$PATH"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -print | sort -V | tail -n 1)
+          test -x "$signer"
+          export PATH="$(dirname "$signer"):$PATH"
+          command -v apksigner
+          command -v aapt
           python3 orbit/release_studio.py publish
