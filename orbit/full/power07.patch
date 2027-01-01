@@ -1,0 +1,110 @@
+--- a/fw/wp2-loader/src/main.rs
++++ b/fw/wp2-loader/src/main.rs
+@@ -207,6 +207,8 @@
+                 // the panel is on once the view is focused: a WAKE that went to another view (or never came) must not
+                 // keep direct drawing paused. m.asleep stays: the key that woke the panel is still eaten.
+                 if msg == FOCUS {
++                    #[cfg(not(feature = "wp3"))]
++                    ui::cadence(false);
+                     crate::display::refocus();
+                 }
+                 if msg == FOCUS && crate::display::suspended() {
+@@ -221,6 +223,8 @@
+             SUSPEND | WAKE => {
+                 let m = st();
+                 m.asleep = msg == SUSPEND;
++                #[cfg(not(feature = "wp3"))]
++                if msg == WAKE { ui::cadence(false); }
+                 // the face app (view 16) sleeps into its own always-on face: the display keeps going (stub 27 aod)
+                 let ambient = m.asleep && ambient(view_id, m);
+                 crate::display::set_suspended(m.asleep && !ambient);
+@@ -812,6 +816,16 @@
+         app::pause_tick();
+         crate::display::tick();
+         motor::watchdog();
++        #[cfg(not(feature = "wp3"))]
++        {
++            // Covered pages still need service cleanup, events and the boot guard.
++            // Keep foreground work, recording, navigation and ambient faces at their normal cadence.
++            let hidden = m.page.is_some() && app::paused() && app::DEFOCUSED.load(Ordering::Acquire);
++            let sleeping_music = m.asleep && crate::display::suspended() &&
++                entry_name(m, crate::plat::stub_ram().running_slot)
++                    .is_some_and(|(name,n)| name.get(..n as usize)==Some(&b"orbit-player"[..]));
++            ui::cadence(!m.ambient && (hidden || sleeping_music) && !motor::energized());
++        }
+         svc::tick(app::running(), app::paused());
+         crate::hr::tick(app::running(), app::paused());
+         crate::gps::tick(app::running(), app::paused());
+--- a/fw/wp2-loader/src/motor.rs
++++ b/fw/wp2-loader/src/motor.rs
+@@ -60,6 +60,9 @@
+ 
+ // UI tick (20 ms): continuous run is capped at CAP_MS, then the motor stays locked; also catches a motor()
+ // that raced the pause
++#[cfg(not(feature = "wp3"))]
++pub fn energized() -> bool { ON_SINCE.load(Ordering::Acquire) != 0 }
++
+ pub fn watchdog() { #[cfg(feature = "wp3")] return crate::plat::haptic::tick();
+     let since = ON_SINCE.load(Ordering::Acquire);
+     if since == 0 {
+--- a/fw/wp2-loader/src/ui.rs
++++ b/fw/wp2-loader/src/ui.rs
+@@ -89,6 +89,16 @@
+ 
+ pub fn shell() -> bool {
+     SHELL.load(Ordering::Relaxed)
++}
++
++// Verified on WP2 1.0.0.73. LVGL owns the timer and all changes run on the UI thread.
++#[cfg(not(feature = "wp3"))]
++pub fn cadence(idle: bool) {
++    let timer = ui().timer;
++    if !timer.is_null() {
++        let set: extern "C" fn(*mut c_void, u32) = unsafe { core::mem::transmute(0x101C_C7BBusize) };
++        set(timer, if idle { 100 } else { 10 });
++    }
+ }
+ 
+ pub fn preload(view_id: u32) -> i32 {
+--- a/fw/wp2-stub/src/ble.rs
++++ b/fw/wp2-stub/src/ble.rs
+@@ -314,6 +314,10 @@
+ }
+ 
+ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY]) -> usize {
++    if c2 == INFO && payload == b"\xfePWR?" {
++        out[..5].copy_from_slice(b"\0ORB7");
++        return 5;
++    }
+     if c2 == INFO && payload == b"\xfeORB?" {
+         out[..5].copy_from_slice(b"\0ORB6");
+         return 5;
+--- a/fw/wp2-stub/src/view.rs
++++ b/fw/wp2-stub/src/view.rs
+@@ -72,7 +72,11 @@
+         return REFUSE;
+     }
+     let rc = loader(ram)(view_id, msg, data);
+-    if msg==FOCUS || msg==DEFOCUS || msg==DELETE {crate::orbit::focus(msg==FOCUS);}
++    match msg {
++        FOCUS | RESUME => crate::orbit::focus(true),
++        DEFOCUS | SUSPEND | DELETE => crate::orbit::focus(false),
++        _ => {}
++    }
+     if msg == DELETE {
+         ram.loader_focus = 0;
+         ram.note_slot = 0; // an app may have written `ncfg` (notes.rs)
+--- a/fw/wp2-stub/src/orbit.rs
++++ b/fw/wp2-stub/src/orbit.rs
+@@ -95,7 +95,10 @@
+         del(r.shade);
+         r.shade = 0
+     }
+-    if on {
++    if on && r.loader_focus != 0 && r.app_block != 0 && r.app_size >= 27688 && r.running_slot < crate::SLOTS {
++        // Only the legacy Home package consumes this mailbox.
++        let link = unsafe { &*((r.app_block + 27672) as *const [AtomicU32; 4]) };
++        if link[0].load(Relaxed) != 0x3442524f || link[1].load(Relaxed) != 0x41474957 { return; }
+         let create: extern "C" fn(extern "C" fn(u32), u32, u32) -> u32 =
+             unsafe { transmute(stock::LV_TIMER_CREATE as usize) };
+         r.shade = create(tick, 180, 0);
