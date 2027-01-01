@@ -266,12 +266,21 @@
          self.live = 1 - self.live;
 --- a/build.py
 +++ b/build.py
+@@ -7,7 +7,7 @@
+ host=cmd('rustc','-vV').split('host: ')[1].splitlines()[0]
+ obj=Path(cmd('rustc','--print','sysroot'))/'lib/rustlib'/host/'bin/llvm-objcopy'
+ if os.name=="nt": obj=obj.with_suffix(".exe")
+-for name,title in [('orbit-player','Player'),('vela-nav','VelaNav'),('rambler','Rambler')]:
++for name,title in [('orbit-local','Local'),('orbit-atlas','Atlas'),('orbit-player','Player'),('vela-nav','VelaNav'),('rambler','Rambler')]:
+  if len(sys.argv)>1 and name not in sys.argv:continue
+  d=Path('target')/target/'release'
+  d.mkdir(parents=True,exist_ok=True)
 @@ -19,7 +19,7 @@
   sp.check_call([obj,'-O','binary','--set-section-flags','.data=alloc,load,contents',f,f.with_suffix('.bin')])
   image=f.with_suffix('.bin').read_bytes()
   elf=f.read_bytes()
 - data=p.pack(image,name=name,version={'VelaNav':7,'Player':7,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
-+ data=p.pack(image,name=name,version={'VelaNav':8,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
++ data=p.pack(image,name=name,version={'Local':1,'Atlas':1,'VelaNav':8,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
   pkg=p.parse(data)
   assert icon.parse(pkg.image)
   print(title,len(data),p.features(pkg.image))
@@ -298,3 +307,398 @@
 +            blur[i]=((r*3/(n*4)<<11)|(g*3/(n*4)<<5)|b*3/(n*4)) as u16;
 +        }
 +    }
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -17,6 +17,20 @@
+ [[package]]
+ name = "companion-rpc"
+ version = "0.1.0"
++
++[[package]]
++name = "orbit-atlas"
++version = "0.1.0"
++dependencies = [
++ "cmf-wp2-app",
++]
++
++[[package]]
++name = "orbit-local"
++version = "0.1.0"
++dependencies = [
++ "cmf-wp2-app",
++]
+ 
+ [[package]]
+ name = "orbit-player"
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [workspace]
+ resolver="3"
+-members=["Player","VelaNav","Rambler","sdk/cmf-wp2-app","sdk/cmf-wp2-ui","fw/wp2-core","companion-rpc"]
++members=["Local","Atlas","Player","VelaNav","Rambler","sdk/cmf-wp2-app","sdk/cmf-wp2-ui","fw/wp2-core","companion-rpc"]
+ [workspace.package]
+ edition="2024"
+ version="0.1.0"
+--- /dev/null
++++ b/Atlas/src/main.rs
+@@ -0,0 +1,161 @@
++#![no_std]
++#![no_main]
++use cmf_wp2_app::*;
++#[path = "../../ui/mod.rs"]
++mod ui;
++use ui::{W,t};
++cmf_wp2_app::entry!(main);
++cmf_wp2_app::app_icon!();
++cmf_wp2_app::app_features!(cmf_wp2_app::PAGE, cmf_wp2_app::MODEL_WP2);
++const LIME:u16=0xcfe9;
++const ROADS:&[u8]=include_bytes!("../mv9.dat");
++type Point=(i32,i32);
++fn position(lon:i32,lat:i32)->Point {((lon/180-3888889),(lat+20000000)/180)}
++fn short(p:&[u8])->usize{u16::from_le_bytes([p[0],p[1]])as usize}
++
++struct Raster{bits:[u8;30*110],line:[u16;466]}
++impl Raster{
++    fn line(&mut self,(x,y):Point,(u,v):Point){
++        let (x,y,u,v)=(x/2,y/2,u/2,v/2);
++        let n=(x-u).abs().max((y-v).abs()).max(1);
++        for i in 0..=n {
++            let (a,b)=(x+(u-x)*i/n,y+(v-y)*i/n);
++            if (0..233).contains(&a)&&(0..110).contains(&b){
++                self.bits[b as usize*30+a as usize/8]|=1<<(a%8);
++            }
++        }
++    }
++    fn paint(&mut self,a:&Api){
++        for y in 0..220 {
++            let shade=7+y as u16/15;
++            let fg=(shade<<11)|((shade*2+7)<<5)|(shade+5);
++            for x in 0..466{
++                self.line[x]=if self.bits[y/2*30+x/16]&(1<<(x/2%8))!=0 {fg}else{0x0863};
++            }
++            a.pixels(&self.line,0,124+y as i16,466,1);
++        }
++    }
++}
++// Positions in ~2 metre units. Rotate to vehicle heading before projection.
++fn project((x,y):Point,(east,north):Point,z:i32)->Point{
++    let right=(x*north-y*east)/1024;
++    let forward=(x*east+y*north)/1024;
++    let depth=(forward+z).max(z/2);
++    (233+(right*294/depth).clamp(-580,580),154-(236*forward/depth).clamp(-340,340))
++}
++fn map(a:&Api,(cx,cy):Point,heading:Point,z:i32)->bool{
++    static mut R:Raster=Raster{bits:[0;30*110],line:[0;466]};
++    let r=unsafe{&mut *core::ptr::addr_of_mut!(R)};
++    r.bits.fill(0);
++    let mut p=ROADS;
++    while !p.is_empty(){
++        let gx=p[0]as i32*2048;let gy=p[1]as i32*2048;
++        let len=short(&p[2..]);
++        let mut data=&p[4..4+len];p=&p[4+len..];
++        if (cx-gx-1024).abs().max((cy-gy-1024).abs())>3400{continue}
++        while !data.is_empty(){
++            let n=data[0]&127;
++            let(mut x,mut y)=(gx+short(&data[1..])as i32-cx,gy+short(&data[3..])as i32-cy);
++            data=&data[5..];
++            for _ in 1..n{
++                let old=(x,y);
++                if data[0]==128{
++                    x+=short(&data[1..])as i16 as i32;y+=short(&data[3..])as i16 as i32;
++                    data=&data[5..]
++                }else{
++                    x+=data[0]as i8 as i32;y+=data[1]as i8 as i32;
++                    data=&data[2..]
++                }
++                if (old.0.min(x)>z*4)||(old.0.max(x)< -z*4)||(old.1.min(y)>z*4)||(old.1.max(y)< -z*4){continue}
++                let u=project(old,heading,z);let v=project((x,y),heading,z);
++                if u.0.min(v.0)<466 && u.0.max(v.0)>=0 && u.1.min(v.1)<220 && u.1.max(v.1)>=0{r.line(u,v)}
++            }
++        }
++    }
++    r.paint(a);
++    r.bits.iter().any(|b|*b!=0)
++}
++
++fn main(a:&'static Api)->i32{
++    a.status_bar(false);a.own_back(true);
++    let mut enabled=false;let mut awake=false;let mut paused=false;let mut unsupported=false;
++    let mut zoom=1i32;let mut dirty=true;
++    let mut pos=None;let mut base:Option<(Point,u32)>=None;
++    let mut heading=(0,1024);let mut speed=None;let mut seen=0u32;let mut touched=0u32;
++    loop{
++        if enabled && ((!awake && a.now().wrapping_sub(touched)>60000) || (pos.is_none() && a.now().wrapping_sub(seen)>180000)){
++            a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);base=None;pos=None;speed=None;dirty=true;
++        }
++        if enabled && pos.is_some() && a.now().wrapping_sub(seen)>5000{
++            pos=None;base=None;speed=None;dirty=true;
++        }
++        if dirty && !paused{
++            dirty=false;
++            ui::clear(a);
++            if enabled && pos.is_none(){
++                t(a,122,"ATLAS   /   MV",26,326,LIME);
++                t(a,211,"Finding GPS",44,380,W);
++                t(a,267,"Move outdoors",26,310,ui::G);
++            }else{
++                let center=pos.unwrap_or_else(||position(735095000,41755000));
++                let found=map(a,center,heading,[154,96,57][zoom as usize]);
++                if enabled {
++                    let mut buf=[0u8;10];
++                    t(a,63,speed.map_or("--",|v|ui::num(&mut buf,v)),59,202,W);
++                    t(a,104,"KM/H",20,130,LIME);
++                    for i in 0..38i16{
++                        let w=1+i*9/17;
++                        a.rect(233-w,258+i,w as u16*2,1,LIME);
++                    }
++                    if !found{t(a,175,"No roads nearby",26,330,W)}
++                }else{
++                    t(a,62,"ATLAS",37,204,W);
++                    t(a,103,if unsupported{"GPS unavailable"}else{"MALE PREVIEW"},20,265,LIME);
++                }
++            }
++            ui::button(a,375,248,52,if enabled{"Stop GPS"}else{"Start GPS"},if enabled{0x2926}else{LIME},if enabled{W}else{0});
++            if enabled {t(a,422,if awake{"Hold on"}else{"Hold off"},20,166,ui::G)}
++            else {t(a,422,"OSM / OMT",18,165,ui::G)}
++            a.show();
++        }
++        match a.event(if enabled{1200}else{u32::MAX}){
++            Some(e) if e.kind==BUTTON=>break,
++            Some(e) if e.kind==PAUSE=>{paused=true;pos=None;base=None;speed=None;a.keep_screen_on(false);}
++            Some(e) if e.kind==RESUME=>{paused=false;touched=a.now();dirty=true;a.keep_screen_on(awake&&enabled);}
++            Some(e) if !paused && e.kind==CROWN=>{touched=a.now();zoom=(zoom+e.delta.signum()as i32).clamp(0,2);dirty=true;}
++            Some(e) if !paused && e.kind==TOUCH_DOWN && (345..405).contains(&e.y) && (98..368).contains(&e.x)=>{
++                if enabled{a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);}
++                else{enabled=a.gps(true)==0;unsupported=!enabled;awake=enabled;a.keep_screen_on(awake);seen=a.now();touched=seen;}
++                speed=None;base=None;pos=None;heading=(0,1024);dirty=true;
++            }
++            Some(e) if enabled && !paused && e.kind==TOUCH_DOWN && e.y>=405=>{
++                touched=a.now();awake=!awake;a.keep_screen_on(awake);dirty=true;
++            }
++            Some(e) if enabled && !paused && e.kind==GPS=>{
++                if let Some(g)=a.gps_fix().filter(|g|g.fix!=0 && g.sats>=4){
++                    seen=a.now();
++                    let p=position(g.lon_e7,g.lat_e7);
++                    if let Some(((x,y),at))=base{
++                        let dt=g.ms.wrapping_sub(at);
++                        if dt>=3000{
++                            let dx=p.0-x;let dy=p.1-y;
++                            if dt>6500 || dx.abs().max(dy.abs())>250 {speed=None;}
++                            else{
++                                let d=(dx*dx+dy*dy).isqrt();
++                                let v=(d as u32*7200+dt/2)/dt;
++                                if d<3{speed=Some(0)}
++                                else if v<=180{speed=Some(v);heading=(dx*1024/d,dy*1024/d)}
++                                else{speed=None;}
++                            }
++                            base=Some((p,g.ms));dirty=true;
++                        }
++                    }else{base=Some((p,g.ms))}
++                    dirty|=pos!=Some(p);pos=Some(p);
++                }else if pos.is_some(){pos=None;speed=None;base=None;dirty=true;}
++            }
++            _=>{}
++        }
++    }
++    if enabled{a.gps(false);a.keep_screen_on(false);}
++    0
++}
+--- /dev/null
++++ b/Atlas/Cargo.toml
+@@ -0,0 +1,6 @@
++[package]
++name="orbit-atlas"
++version.workspace=true
++edition.workspace=true
++[dependencies]
++cmf-wp2-app.workspace=true
+--- /dev/null
++++ b/Local/src/main.rs
+@@ -0,0 +1,177 @@
++#![no_std]
++#![no_main]
++use cmf_wp2_app::*;
++#[path = "../../ui/mod.rs"]
++mod ui;
++use ui::{W,t};
++cmf_wp2_app::entry!(main);
++cmf_wp2_app::app_icon!();
++cmf_wp2_app::app_features!(cmf_wp2_app::PAGE, cmf_wp2_app::MODEL_WP2);
++const LIME:u16=0xcfe9;
++// Studio replaces only the reserved data bytes in the packaged app.
++const CAP:usize=6400;
++#[used]
++static mut AREA:[u8;32+9*CAP]={
++    let mut b=[0;32+9*CAP];
++    let mut i=0;
++    while i<16 {b[i]=b"ORBIT-AREA-V001!"[i];i+=1;}
++    b
++};
++fn area()->&'static [u8]{unsafe{&*core::ptr::addr_of!(AREA)}}
++fn word(i:usize)->i32{let b=area();i32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])}
++type Point=(i32,i32);
++fn position(lon:i32,lat:i32)->Point {
++    let x=((lon as i64-word(20)as i64)*word(24)as i64/180000000)as i32;
++    let y=((lat as i64-word(16)as i64)/180)as i32;
++    (x,y)
++}
++fn short(p:&[u8])->usize{u16::from_le_bytes([p[0],p[1]])as usize}
++
++struct Raster{arrows:[u8;30*110],bits:[u8;30*110],line:[u16;466]}
++impl Raster{
++    fn line(bits:&mut[u8],(x,y):Point,(u,v):Point){
++        let (x,y,u,v)=(x/2,y/2,u/2,v/2);
++        let n=(x-u).abs().max((y-v).abs()).max(1);
++        for i in 0..=n {
++            let (a,b)=(x+(u-x)*i/n,y+(v-y)*i/n);
++            if (0..233).contains(&a)&&(0..110).contains(&b){
++                bits[b as usize*30+a as usize/8]|=1<<(a%8);
++            }
++        }
++    }
++    fn paint(&mut self,a:&Api){
++        for y in 0..220 {
++            let shade=7+y as u16/15;
++            let fg=(shade<<11)|((shade*2+7)<<5)|(shade+5);
++            for x in 0..466{
++                self.line[x]=if self.arrows[y/2*30+x/16]&(1<<(x/2%8))!=0{LIME}else if self.bits[y/2*30+x/16]&(1<<(x/2%8))!=0 {fg}else{0x0863};
++            }
++            a.pixels(&self.line,0,124+y as i16,466,1);
++        }
++    }
++}
++// Positions in ~2 metre units. Rotate to vehicle heading before projection.
++fn project((x,y):Point,(east,north):Point,z:i32)->Point{
++    let right=(x*north-y*east)/1024;
++    let forward=(x*east+y*north)/1024;
++    let depth=(forward+z).max(z/2);
++    (233+(right*294/depth).clamp(-580,580),154-(236*forward/depth).clamp(-340,340))
++}
++fn map(a:&Api,(cx,cy):Point,heading:Point,z:i32)->bool{
++    static mut R:Raster=Raster{arrows:[0;30*110],bits:[0;30*110],line:[0;466]};
++    let r=unsafe{&mut *core::ptr::addr_of_mut!(R)};
++    r.bits.fill(0);
++    r.arrows.fill(0);
++    if cx.abs()>4500 || cy.abs()>4500 {return false}
++    let count=short(&area()[28..]).min(CAP);
++    for item in area()[32..].chunks_exact(9).take(count){
++        let val=|k:usize| short(&item[k..])as i16 as i32;
++        let (x,y,u,v)=(val(0)-cx,val(2)-cy,val(4)-cx,val(6)-cy);
++        if x.min(u)>z*4 || x.max(u)< -z*4 || y.min(v)>z*4 || y.max(v)< -z*4 {continue}
++        let p=project((x,y),heading,z);
++        let q=project((u,v),heading,z);
++        if p.0.min(q.0)>=466 || p.0.max(q.0)<0 || p.1.min(q.1)>=220 || p.1.max(q.1)<0 {continue}
++        Raster::line(&mut r.bits,p,q);
++        let (dx,dy)=(q.0-p.0,q.1-p.1);
++        let d=(dx*dx+dy*dy).isqrt();
++        let (mx,my)=((p.0+q.0)/2,(p.1+q.1)/2);
++        if item[8]!=0 && d>=if item[8]==2{52}else{26} && (15..451).contains(&mx) && (15..205).contains(&my){
++            
++            for direction in [1,-1]{
++                if direction<0 && item[8]!=2{break}
++                let tip=if item[8]==2{11}else{5};
++                let (i,j)=(dx*direction,dy*direction);
++                for side in [1,-1]{
++                    Raster::line(&mut r.arrows,(mx+i*tip/d,my+j*tip/d),(mx+(i*(tip-9)+side*j*6)/d,my+(j*(tip-9)-side*i*6)/d));
++                }
++            }
++            
++        }
++    }
++    r.paint(a);
++    r.bits.iter().any(|b|*b!=0)
++}
++
++fn main(a:&'static Api)->i32{
++    a.status_bar(false);a.own_back(true);
++    let mut enabled=false;let mut awake=false;let mut paused=false;let mut unsupported=false;
++    let mut zoom=1i32;let mut dirty=true;
++    let mut pos=None;let mut base:Option<(Point,u32)>=None;
++    let mut heading=(0,1024);let mut speed=None;let mut seen=0u32;let mut touched=0u32;
++    loop{
++        if enabled && ((!awake && a.now().wrapping_sub(touched)>60000) || (pos.is_none() && a.now().wrapping_sub(seen)>180000)){
++            a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);base=None;pos=None;speed=None;dirty=true;
++        }
++        if enabled && pos.is_some() && a.now().wrapping_sub(seen)>5000{
++            pos=None;base=None;speed=None;dirty=true;
++        }
++        if dirty && !paused{
++            dirty=false;
++            ui::clear(a);
++            if enabled && pos.is_none(){
++                t(a,122,"ORBIT LOCAL",26,326,LIME);
++                t(a,211,"Finding GPS",44,380,W);
++                t(a,267,"Move outdoors",26,310,ui::G);
++            }else{
++                let center=pos.unwrap_or_else(||(0,0));
++                let found=map(a,center,heading,[154,96,57][zoom as usize]);
++                if enabled {
++                    let mut buf=[0u8;10];
++                    t(a,63,speed.map_or("--",|v|ui::num(&mut buf,v)),59,202,W);
++                    t(a,104,"KM/H",20,130,LIME);
++                    for i in 0..38i16{
++                        let w=1+i*9/17;
++                        a.rect(233-w,258+i,w as u16*2,1,LIME);
++                    }
++                    if !found{t(a,175,"No roads nearby",26,330,W)}
++                }else{
++                    t(a,62,"LOCAL",37,204,W);
++                    t(a,103,if unsupported{"GPS unavailable"}else{"AREA PREVIEW"},20,265,LIME);
++                }
++            }
++            ui::button(a,375,248,52,if enabled{"Stop GPS"}else{"Start GPS"},if enabled{0x2926}else{LIME},if enabled{W}else{0});
++            if enabled {t(a,422,if awake{"Hold on"}else{"Hold off"},20,166,ui::G)}
++            else {t(a,422,"OSM / OMT",18,165,ui::G)}
++            a.show();
++        }
++        match a.event(if enabled{1200}else{u32::MAX}){
++            Some(e) if e.kind==BUTTON=>break,
++            Some(e) if e.kind==PAUSE=>{paused=true;pos=None;base=None;speed=None;a.keep_screen_on(false);}
++            Some(e) if e.kind==RESUME=>{paused=false;touched=a.now();dirty=true;a.keep_screen_on(awake&&enabled);}
++            Some(e) if !paused && e.kind==CROWN=>{touched=a.now();zoom=(zoom+e.delta.signum()as i32).clamp(0,2);dirty=true;}
++            Some(e) if !paused && e.kind==TOUCH_DOWN && (345..405).contains(&e.y) && (98..368).contains(&e.x)=>{
++                if enabled{a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);}
++                else{enabled=a.gps(true)==0;unsupported=!enabled;awake=enabled;a.keep_screen_on(awake);seen=a.now();touched=seen;}
++                speed=None;base=None;pos=None;heading=(0,1024);dirty=true;
++            }
++            Some(e) if enabled && !paused && e.kind==TOUCH_DOWN && e.y>=405=>{
++                touched=a.now();awake=!awake;a.keep_screen_on(awake);dirty=true;
++            }
++            Some(e) if enabled && !paused && e.kind==GPS=>{
++                if let Some(g)=a.gps_fix().filter(|g|g.fix!=0 && g.sats>=4){
++                    seen=a.now();
++                    let p=position(g.lon_e7,g.lat_e7);
++                    if let Some(((x,y),at))=base{
++                        let dt=g.ms.wrapping_sub(at);
++                        if dt>=3000{
++                            let dx=p.0-x;let dy=p.1-y;
++                            if dt>6500 || dx.abs().max(dy.abs())>250 {speed=None;}
++                            else{
++                                let d=(dx*dx+dy*dy).isqrt();
++                                let v=(d as u32*7200+dt/2)/dt;
++                                if d<3{speed=Some(0)}
++                                else if v<=180{speed=Some(v);heading=(dx*1024/d,dy*1024/d)}
++                                else{speed=None;}
++                            }
++                            base=Some((p,g.ms));dirty=true;
++                        }
++                    }else{base=Some((p,g.ms))}
++                    dirty|=pos!=Some(p);pos=Some(p);
++                }else if pos.is_some(){pos=None;speed=None;base=None;dirty=true;}
++            }
++            _=>{}
++        }
++    }
++    if enabled{a.gps(false);a.keep_screen_on(false);}
++    0
++}
+--- /dev/null
++++ b/Local/Cargo.toml
+@@ -0,0 +1,6 @@
++[package]
++name="orbit-local"
++version.workspace=true
++edition.workspace=true
++[dependencies]
++cmf-wp2-app.workspace=true

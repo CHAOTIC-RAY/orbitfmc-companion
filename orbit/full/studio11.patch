@@ -6,8 +6,8 @@
          // type in a per-chip build, see `splits` below). Defaults are local/dev only.
 -        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
 -        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
-+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 17
-+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.0"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 18
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.1"
  
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          vectorDrawables { useSupportLibrary = true }
@@ -16,13 +16,13 @@
                  ?.identifier ?: return@forEach
              val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
 -            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
-+            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 17
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 18
              output.versionCode.set(base + digit)
          }
      }
 --- /dev/null
 +++ b/app/src/main/java/app/vela/RideMap.kt
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,137 @@
 +package app.vela
 +
 +import androidx.compose.foundation.layout.*
@@ -32,6 +32,7 @@
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.platform.LocalView
 +import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
 +import androidx.lifecycle.*
 +import app.vela.ui.*
 +import app.vela.ui.map.MapViewModel
@@ -50,6 +51,7 @@
 +    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
 +    val context=view.context
 +    var menu by remember { mutableStateOf(false) }
++    var choosing by remember { mutableStateOf(false) }
 +    var awake by remember { mutableStateOf(false) }
 +    var started by remember { mutableStateOf(false) }
 +    var initialized by androidx.compose.runtime.saveable.rememberSaveable{ mutableStateOf(false) }
@@ -93,9 +95,17 @@
 +    }
 +    Box(Modifier.fillMaxSize()){
 +        VelaTheme(darkTheme=true){VelaRoot(vm=vm)}
++        if(choosing){
++            Text("⊕",modifier=Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color(0xffff611c),fontSize=38.sp)
++            Row(Modifier.align(Alignment.TopCenter).padding(8.dp)){
++                FilledTonalButton({choosing=false}){Text("Cancel")}
++                Button({vm.orbitAreaCenter()?.let{StudioRide.area=it.lat to it.lng;choosing=false}}){Text("Use map center")}
++            }
++        }
 +        Box(Modifier.align(Alignment.BottomStart).padding(start=10.dp,bottom=10.dp)){
 +            FilledTonalButton(onClick={menu=true}){Text("Ride ▾")}
 +            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
++                DropdownMenuItem(text={Text("Send area to watch")},onClick={menu=false;choosing=true})
 +                DropdownMenuItem(text={Text(if(driving)"End driving mode" else "Driving mode")},enabled=!state.navigating,
 +                    onClick={menu=false;if(driving)vm.leaveDrivingMode() else vm.enterDrivingMode()})
 +                DropdownMenuItem(text={Text(if(awake)"Keep phone awake  ✓" else "Keep phone awake")},onClick={awake=!awake;menu=false})
@@ -160,6 +170,70 @@
          // A build's own data links (a local test server, -PobfManifestUrl= and the like), before
          // anything fetches. Blank means the compiled default in VelaLinks.
          app.vela.core.config.VelaLinks.compiled = mapOf(
+@@ -154,6 +155,7 @@
+         app.vela.core.data.RouterTestHooks.openRouterDown = app.vela.ui.AppTune.localOn("openRouterDown")
+         app.vela.offline.StorageLocation.init(this)
+         app.vela.offline.RoadNameTileSource.install(this) // street names for LineNamer (issue #478)
++        tools.fmc.companion.StudioRide.tiles=app.vela.core.data.naming.RoadNameTiles::areaRoads
+         Units.init(this)
+         // The paired nav device, and its link if one is paired and switched on. A launch the
+         // system will not let start a service from is retried when the map comes to the front.
+--- a/app/src/main/java/app/vela/ui/map/MapViewModel.kt
++++ b/app/src/main/java/app/vela/ui/map/MapViewModel.kt
+@@ -581,6 +581,7 @@
+     private fun originFixAccuracyM(s: MapUiState): Double? =
+         listOfNotNull(s.myAccuracyM?.toDouble(), lastFixRawAccM).maxOrNull()
+     private var mapCenter: LatLng? = null
++    fun orbitAreaCenter():LatLng?=mapCenter ?: _state.value.center ?: _state.value.myLocation
+     private var locationJob: Job? = null
+     /** The phone feed was stopped (or not started) because nothing reads it: no map on screen, no
+      *  drive, no transit guidance, no location test. Restarted when one of them comes back. */
+--- a/core/src/main/java/app/vela/core/data/naming/RoadNameTiles.kt
++++ b/core/src/main/java/app/vela/core/data/naming/RoadNameTiles.kt
+@@ -298,7 +298,23 @@
+     /** A road from the map's `transportation` layer with its class ("primary", "minor",
+      *  "service", ...) and, for a service road, its kind ("parking_aisle", "driveway", "alley").
+      *  Named or not: a parking aisle has no name, and that is the one this is read for. */
+-    data class RoadLine(val cls: String?, val service: String?, val points: List<LatLng>)
++    data class RoadLine(val cls: String?, val service: String?, val points: List<LatLng>, val orbitDirection:Int=0)
++
++    suspend fun areaRoads(lat:Double,lon:Double,width:Int,emit:(Double,Double,Double,Double,Int)->Unit){
++        require(width in 500..5000 && kotlin.math.abs(lat)<85)
++        val dy=width/222222.0
++        val dx=dy/cos(Math.toRadians(lat))
++        val xs=tileX(lon-dx)..tileX(lon+dx)
++        val ys=tileY(lat+dy)..tileY(lat-dy)
++        require(xs.count()*ys.count()<=48){"Choose a smaller area"}
++        for(x in xs)for(y in ys){
++            val raw=bytes(x,y,true)?:error("Map tiles missing. Download the region basemap or try OSM.")
++            for(road in decodeRoads(raw,ZOOM,x,y)){
++                if(road.cls !in setOf("motorway","trunk","primary","secondary","tertiary","minor","service"))continue
++                road.points.zipWithNext{a,b->emit(a.lat,a.lng,b.lat,b.lng,road.orbitDirection)}
++            }
++        }
++    }
+ 
+     // Lines a car does not drive on; a footpath along a parking aisle must not stand in for it.
+     private val NOT_CAR_ROADS = setOf("path", "rail", "transit", "ferry", "aerialway", "bridleway", "cycleway", "pier")
+@@ -394,15 +410,15 @@
+                 }
+             }
+             if (type != 2) continue // lines only
+-            var cls: String? = null; var service: String? = null; var subclass: String? = null
++            var cls: String? = null; var service: String? = null; var subclass: String? = null; var oneway:String?=null
+             var i = 0
+             while (i + 1 < tags.size) {
+                 val k = keys.getOrNull(tags[i]); val v = values.getOrNull(tags[i + 1])
+-                when (k) { "class" -> cls = v; "service" -> service = v; "subclass" -> subclass = v }
++                when (k) { "class" -> cls = v; "service" -> service = v; "subclass" -> subclass = v; "oneway" -> oneway = v }
+                 i += 2
+             }
+             if (cls in NOT_CAR_ROADS || subclass in NOT_CAR_ROADS) continue
+-            for (part in lineParts(geom) { gx, gy -> toLatLng(gx, gy) }) out += RoadLine(cls, service, part)
++            for (part in lineParts(geom) { gx, gy -> toLatLng(gx, gy) }) out += RoadLine(cls, service, part, when(oneway){"1","yes"->1;"-1"->-1;"0","no"->2;else->0})
+         }
+     }
+ 
 --- a/studio/build.gradle.kts
 +++ b/studio/build.gradle.kts
 @@ -1,4 +1,6 @@
@@ -175,8 +249,8 @@
          minSdk = 31
 -        buildConfigField("int", "VERSION_CODE", "16")
 -        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
-+        buildConfigField("int", "VERSION_CODE", "17")
-+        buildConfigField("String", "VERSION_NAME", "\"0.11.0\"")
++        buildConfigField("int", "VERSION_CODE", "18")
++        buildConfigField("String", "VERSION_NAME", "\"0.11.1\"")
      }
      buildFeatures { compose=true; buildConfig=true }
      compileOptions {
@@ -189,6 +263,214 @@
      implementation(platform("androidx.compose:compose-bom:2025.12.01"))
      implementation("androidx.compose.ui:ui")
      implementation("androidx.compose.material3:material3")
+--- a/studio/src/main/java/tools/fmc/companion/Apps.kt
++++ b/studio/src/main/java/tools/fmc/companion/Apps.kt
+@@ -1063,6 +1063,12 @@
+ 
+     /** A .wp2app picked on the phone (a cmf-watch-sdk build, say): installs as a store package does, into its own
+      *  slot else the first free one; a loader package goes to slot 0xFF. */
++    suspend fun installLocal(context:Context,model:AppModel,data:ByteArray){
++        check(parseHeader(data)?.name=="orbit-local" && progress.isEmpty())
++        error=null
++        install(context,model,"orbit-local","Orbit Local",null){data}
++    }
++
+     suspend fun installFile(context: Context, model: AppModel, uri: Uri) {
+         // ponytail: reads the whole file before the header check; a huge non-package file costs memory, not harm
+         val pkg = runCatching { withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } }.getOrNull()
+--- /dev/null
++++ b/studio/src/main/java/tools/fmc/companion/AreaPanel.kt
+@@ -0,0 +1,94 @@
++package tools.fmc.companion
++
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import java.net.URLEncoder
++import java.util.Locale
++import org.json.JSONObject
++import kotlinx.coroutines.*
++
++@Composable internal fun AreaPanel(model:AppModel,area:Pair<Double,Double>,close:()->Unit){
++    val c=LocalContext.current
++    val scope=rememberCoroutineScope()
++    var osm by remember{mutableStateOf(false)}
++    var width by remember{mutableIntStateOf(1000)}
++    var roads by remember{mutableStateOf<LocalRoads?>(null)}
++    var status by remember{mutableStateOf("")}
++    var busy by remember{mutableStateOf(false)}
++    var sending by remember{mutableStateOf(false)}
++    val send=withBluetooth {
++        val map=roads
++        if(!busy && map!=null)scope.launch{
++            busy=true;sending=true;status="Sending over Bluetooth…"
++            try{
++                val data=withContext(Dispatchers.Default){map.pack(c.assets.open("local-template.bin").use{it.readBytes()})}
++                AppUpdates.installLocal(c,model,data)
++                status=AppUpdates.error?.message?:"Sent. Open Orbit Local on the watch."
++            }catch(e:CancellationException){throw e}
++            catch(_:Exception){status="Transfer failed. Check the watch and retry."}
++            finally{busy=false;sending=false}
++        }
++    }
++    AlertDialog(onDismissRequest={if(!sending)close()},title={Text("Offline roads")},text={
++        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)){
++            Text(String.format(Locale.US,"Centered at %.5f, %.5f",area.first,area.second))
++            Text("Square width")
++            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
++                listOf(500,1000,2000,5000).forEach{w->
++                    FilterChip(selected=w==width,enabled=!busy,onClick={width=w;roads=null;status=""},label={Text(if(w==500)"500m" else "${w/1000}km")})
++                }
++            }
++            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
++                for(choice in listOf(false,true))FilterChip(selected=osm==choice,enabled=!busy,onClick={osm=choice;roads=null;status=""},label={Text(if(choice)"OSM" else "Ride tiles")})
++            }
++            val map=roads
++            if(map!=null){
++                Canvas(Modifier.fillMaxWidth().aspectRatio(1f)){
++                    drawRect(Color(0xff10161c))
++                    val k=size.width*2/width
++                    fun pt(x:Int,y:Int)=Offset(center.x+x*k,center.y-y*k)
++                    for(r in map.segments)drawLine(when(r.direction){1->Color(0xffc8ff68);2->Color(0xff5ac6ff);else->Color.Gray},pt(r.x,r.y),pt(r.u,r.v),1.6f)
++                }
++                Text("${map.segments.size} segments · Green one-way · Blue two-way · Gray unmarked")
++                Text("Return to the clock. Sending replaces your previous Orbit Local area and leaves Atlas installed. Watch arrows show tagged directions where space allows. Follow posted signs.")
++            }else if(!osm)Text("Uses a downloaded basemap first. Missing tiles are requested from OpenFreeMap. Go back to reposition the map.") else Text("Download sends the selected bounds to OpenStreetMap’s Overpass API. Studio keeps road lines and direction tags. Go back to reposition the map.")
++            Text("© OpenStreetMap contributors · ODbL · © OpenMapTiles",color=muted)
++            if(status.isNotEmpty())Text(status)
++            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
++        }
++    },dismissButton={TextButton(close,enabled=!sending){Text("Back")}},confirmButton={
++        Button(enabled=!busy && AppUpdates.progress.isEmpty(),onClick={
++            if(roads!=null)send() else scope.launch{
++                busy=true;status="Downloading roads…"
++                try{
++                    val map=LocalRoads(area.first,area.second,width)
++                    if(!osm){
++                        withContext(Dispatchers.IO){
++                            checkNotNull(StudioRide.tiles)(area.first,area.second,width,map::tile)
++                            check(map.segments.isNotEmpty()){"No roads here. Try OSM or move the map."}
++                        }
++                        roads=map;status="";return@launch
++                    }
++                    val q=URLEncoder.encode(map.query(),"UTF-8")
++                    val (code,bytes)=fetch("https://overpass-api.de/api/interpreter?data="+q,35000,6000000,headers=listOf("User-Agent" to "OrbitStudio/0.11.1 (github.com/CHAOTIC-RAY/orbitfmc-companion)"))
++                    if(code!=200) {status="Map service unavailable ($code). Retry later.";return@launch}
++                    if(bytes.size>6000000){status="Too much data. Try a smaller area.";return@launch}
++                    withContext(Dispatchers.Default){map.read(JSONObject(String(bytes,Charsets.UTF_8)))}
++                    roads=map;status=""
++                }catch(e:CancellationException){throw e}
++                catch(e:IllegalStateException){status=e.message?:"No roads found."}
++                catch(_:Exception){status="Map download failed. Check internet or select a smaller area."}
++                finally{busy=false}
++            }
++        }){Text(if(roads==null)"Download" else "Send to watch")}
++    })
++}
+--- /dev/null
++++ b/studio/src/main/java/tools/fmc/companion/LocalRoads.kt
+@@ -0,0 +1,93 @@
++package tools.fmc.companion
++
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.zip.CRC32
++import java.util.Locale
++import org.json.JSONObject
++import kotlin.math.*
++
++internal data class LocalSegment(val x:Int,val y:Int,val u:Int,val v:Int,val direction:Int)
++internal class LocalRoads(val lat:Double,val lon:Double,val width:Int){
++    val scale=cos(Math.toRadians(lat))
++    val segments=mutableListOf<LocalSegment>()
++    init {
++        require(lat.isFinite() && lon.isFinite() && abs(lat)<85 && abs(lon)<180 && width in 500..5000)
++    }
++    fun query():String{
++        val dy=width/2.0/111111
++        val dx=dy/scale
++        require(abs(lon)+dx<180){"Move away from the date line"}
++        val box=String.format(Locale.US,"%.6f,%.6f,%.6f,%.6f",lat-dy,lon-dx,lat+dy,lon+dx)
++        return """[out:json][timeout:25];way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|road|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"]($box);out geom;"""
++    }
++    // Clip the line, not its endpoints independently. Keeps crossing streets at the boundary.
++    private fun append(x:Double,y:Double,u:Double,v:Double,direction:Int){
++        val r=width/4.0
++        var from=0.0
++        var to=1.0
++        fun axis(a:Double,b:Double):Boolean{
++            if(a==b)return abs(a)<=r
++            val low=(-r-a)/(b-a)
++            val high=(r-a)/(b-a)
++            from=max(from,min(low,high));to=min(to,max(low,high))
++            return from<to
++        }
++        if(!axis(x,u)||!axis(y,v))return
++        fun at(a:Double,b:Double,f:Double)=(a+(b-a)*f).roundToInt()
++        val a=at(x,u,from);val b=at(y,v,from);val c=at(x,u,to);val d=at(y,v,to)
++        if(a==c && b==d)return
++        check(segments.size<6400){"Too many roads. Select a smaller area."}
++        segments+=if(direction<0)LocalSegment(c,d,a,b,1) else LocalSegment(a,b,c,d,direction)
++    }
++    private val known=hashSetOf<LocalSegment>()
++    fun tile(a:Double,b:Double,c:Double,d:Double,dir:Int){
++        val size=segments.size
++        append((b-lon)*scale/0.000018,(a-lat)/0.000018,(d-lon)*scale/0.000018,(c-lat)/0.000018,dir)
++        if(segments.size>size && !known.add(segments.last()))segments.removeAt(size)
++    }
++    fun read(json:JSONObject){
++        segments.clear()
++        require(!json.has("remark")){"Map provider returned incomplete data. Try a smaller area."}
++        val ways=json.getJSONArray("elements")
++        for(i in 0 until ways.length()){
++            val way=ways.getJSONObject(i)
++            val t=way.optJSONObject("tags")?:continue
++            if(listOf("access","vehicle","motor_vehicle","motorcar").any{t.optString(it) in setOf("no","private")})continue
++            val direction=if(t.has("oneway:conditional") || t.has("oneway:motor_vehicle") || t.has("oneway:motorcar"))0 else when(t.optString("oneway")){
++                "yes","1","true"->1
++                "-1","reverse"->-1
++                "no","0","false"->2
++                ""->if(t.optString("junction")=="roundabout" || t.optString("highway")=="motorway")1 else 0
++                else->0
++            }
++            val points=way.optJSONArray("geometry")?:continue
++            var x=0.0;var y=0.0
++            for(j in 0 until points.length()){
++                val p=points.getJSONObject(j)
++                val u=(p.getDouble("lon")-lon)*scale/0.000018
++                val v=(p.getDouble("lat")-lat)/0.000018
++                require(u.isFinite() && v.isFinite())
++                if(j>0 && abs(u-x)<1e6)append(x,y,u,v,direction)
++                x=u;y=v
++            }
++        }
++        check(segments.isNotEmpty()){"No mapped roads here. Move the map or widen the area."}
++    }
++    fun pack(template:ByteArray):ByteArray{
++        require(segments.size in 1..6400)
++        val data=template.copyOf()
++        val b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
++        val tag="ORBIT-AREA-V001!".toByteArray()
++        val start=(64..data.size-32-6400*9).single{i->data[i]==tag[0] && tag.indices.all{data[i+it]==tag[it]}}
++        fun crc(k:Int,n:Int)=CRC32().run{update(data,k,n);value.toInt()}
++        require(b.getInt(48)==crc(64,data.size-64) && b.getInt(52)==crc(0,52))
++        require(start+32+6400*9<=64+b.getInt(36))
++        b.position(start+16)
++        b.putInt((lat*1e7).roundToInt()).putInt((lon*1e7).roundToInt()).putInt((scale*1e6).roundToInt())
++        b.putShort(segments.size.toShort()).putShort(width.toShort())
++        for(s in segments)b.putShort(s.x.toShort()).putShort(s.y.toShort()).putShort(s.u.toShort()).putShort(s.v.toShort()).put(s.direction.toByte())
++        b.putInt(48,crc(64,data.size-64));b.putInt(52,crc(0,52))
++        return data
++    }
++}
 --- a/studio/src/main/java/tools/fmc/companion/MainActivity.kt
 +++ b/studio/src/main/java/tools/fmc/companion/MainActivity.kt
 @@ -9,6 +9,7 @@
@@ -491,10 +773,12 @@
  import androidx.activity.compose.rememberLauncherForActivityResult
  import androidx.activity.result.contract.ActivityResultContracts
  import androidx.compose.foundation.layout.*
-@@ -16,6 +17,12 @@
+@@ -16,6 +17,14 @@
  
  /** All traffic goes through the companion's existing BLE session. */
  object StudioRide {
++    var tiles: (suspend (Double,Double,Int,(Double,Double,Double,Double,Int)->Unit)->Unit)?=null
++    var area by mutableStateOf<Pair<Double,Double>?>(null)
 +    var keepWatchAwake by mutableStateOf(true)
 +    var map: (@Composable (() -> Unit) -> Unit)? = null
 +    @Volatile internal var cruise:RideDrive?=null
@@ -504,7 +788,7 @@
      @Volatile internal var drive:RideDrive?=null
      @Volatile private var sequence=0L
      fun stop(){drive=null}
-@@ -30,23 +37,23 @@
+@@ -30,23 +39,24 @@
  class StudioFileProvider:androidx.core.content.FileProvider()
  
  @Composable internal fun RideScreen(model:AppModel){
@@ -513,6 +797,7 @@
 +    val show=StudioRide.map
 +    if(show==null){Text("Map unavailable");return}
 +    Box(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.systemBars)){show{settings=true}}
++    StudioRide.area?.let{AreaPanel(model,it){StudioRide.area=null}}
 +    if(settings) RideOptions(model){settings=false}
 +}
 +
