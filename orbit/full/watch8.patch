@@ -165,6 +165,17 @@
                  Some(e) if player && e.kind==CROWN=>{
 --- a/VelaNav/src/view.rs
 +++ b/VelaNav/src/view.rs
+@@ -29,8 +29,8 @@
+ const RED: Rgb = Rgb(228, 36, 36);
+ 
+ /// Streets at full strength, beside the route; they fade to black away from it.
+-const ROAD_MINOR: Rgb = Rgb(0x4A, 0x50, 0x57);
+-const ROAD_MAJOR: Rgb = Rgb(0x6E, 0x75, 0x7E);
++pub(crate) const ROAD_MINOR: Rgb = Rgb(0x4A, 0x50, 0x57);
++pub(crate) const ROAD_MAJOR: Rgb = Rgb(0x6E, 0x75, 0x7E);
+ /// The car, heading up.
+ pub const CAR: (i32, i32) = (C, 278);
+ /// The progress arc along the bottom edge: radii, and half its span either side of 6 o'clock.
 @@ -769,6 +769,17 @@
              disc(s, end.0, end.1, 9, RED, BLACK);
          }
@@ -253,6 +264,26 @@
      }
  }
  
+@@ -1138,3 +1170,19 @@
+     assert_eq!((far.0>>4)-CAR.0,45);
+     assert!(far.1<near.1);
+ }
++
++// Shared by both offline watch maps. Use the same outlined fonts and car as live navigation.
++pub fn offline(s:&mut Screen, enabled:bool, fix:bool, speed:Option<u32>, title:&str, status:&str, footer:&str){
++    if enabled {
++        let mut b=Buf::new();
++        if let Some(n)=speed {let _=write!(b,"{}",n);}
++        if speed.is_some(){ink_centre(&XL,s,C,92,b.as_str(),260,WHITE);}else{for x in [C-34,C+6]{s.rect(x,65,28,8,WHITE.rgb565());}}
++        small(s,127,"km/h",WHITE);
++        car(s,fix);
++    } else {
++        ink_centre(&L,s,C,92,title,294,WHITE);
++        small(s,127,"Preview",SHADE);
++    }
++    small(s,389,status,WHITE);
++    small(s,424,footer,GREY);
++}
 --- a/VelaNav/src/proto.rs
 +++ b/VelaNav/src/proto.rs
 @@ -459,7 +459,7 @@
@@ -280,7 +311,7 @@
   image=f.with_suffix('.bin').read_bytes()
   elf=f.read_bytes()
 - data=p.pack(image,name=name,version={'VelaNav':7,'Player':7,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
-+ data=p.pack(image,name=name,version={'Local':1,'Atlas':1,'VelaNav':8,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
++ data=p.pack(image,name=name,version={'Local':2,'Atlas':2,'VelaNav':8,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
   pkg=p.parse(data)
   assert icon.parse(pkg.image)
   print(title,len(data),p.features(pkg.image))
@@ -309,7 +340,7 @@
 +    }
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -17,6 +17,20 @@
+@@ -17,6 +17,22 @@
  [[package]]
  name = "companion-rpc"
  version = "0.1.0"
@@ -319,6 +350,7 @@
 +version = "0.1.0"
 +dependencies = [
 + "cmf-wp2-app",
++ "cmf-wp2-ui",
 +]
 +
 +[[package]]
@@ -326,6 +358,7 @@
 +version = "0.1.0"
 +dependencies = [
 + "cmf-wp2-app",
++ "cmf-wp2-ui",
 +]
  
  [[package]]
@@ -342,56 +375,47 @@
  version="0.1.0"
 --- /dev/null
 +++ b/Atlas/src/main.rs
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,140 @@
 +#![no_std]
 +#![no_main]
 +use cmf_wp2_app::*;
-+#[path = "../../ui/mod.rs"]
-+mod ui;
-+use ui::{W,t};
++#[allow(dead_code)]
++#[path="../../VelaNav/src/proto.rs"] mod proto;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/screen.rs"] mod screen;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/font.rs"] mod font;
++#[allow(dead_code)]
++#[path="../../ui/drive_fonts.rs"] mod fonts;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/sign.rs"] mod sign;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/map.rs"] mod map;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/view.rs"] mod view;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/cue.rs"] mod cue;
 +cmf_wp2_app::entry!(main);
 +cmf_wp2_app::app_icon!();
 +cmf_wp2_app::app_features!(cmf_wp2_app::PAGE, cmf_wp2_app::MODEL_WP2);
-+const LIME:u16=0xcfe9;
-+const ROADS:&[u8]=include_bytes!("../mv9.dat");
++
++const ROADS:&[u8]=include_bytes!("../roads.dat");
 +type Point=(i32,i32);
 +fn position(lon:i32,lat:i32)->Point {((lon/180-3888889),(lat+20000000)/180)}
 +fn short(p:&[u8])->usize{u16::from_le_bytes([p[0],p[1]])as usize}
 +
-+struct Raster{bits:[u8;30*110],line:[u16;466]}
-+impl Raster{
-+    fn line(&mut self,(x,y):Point,(u,v):Point){
-+        let (x,y,u,v)=(x/2,y/2,u/2,v/2);
-+        let n=(x-u).abs().max((y-v).abs()).max(1);
-+        for i in 0..=n {
-+            let (a,b)=(x+(u-x)*i/n,y+(v-y)*i/n);
-+            if (0..233).contains(&a)&&(0..110).contains(&b){
-+                self.bits[b as usize*30+a as usize/8]|=1<<(a%8);
-+            }
-+        }
-+    }
-+    fn paint(&mut self,a:&Api){
-+        for y in 0..220 {
-+            let shade=7+y as u16/15;
-+            let fg=(shade<<11)|((shade*2+7)<<5)|(shade+5);
-+            for x in 0..466{
-+                self.line[x]=if self.bits[y/2*30+x/16]&(1<<(x/2%8))!=0 {fg}else{0x0863};
-+            }
-+            a.pixels(&self.line,0,124+y as i16,466,1);
-+        }
-+    }
-+}
-+// Positions in ~2 metre units. Rotate to vehicle heading before projection.
-+fn project((x,y):Point,(east,north):Point,z:i32)->Point{
-+    let right=(x*north-y*east)/1024;
-+    let forward=(x*east+y*north)/1024;
-+    let depth=(forward+z).max(z/2);
-+    (233+(right*294/depth).clamp(-580,580),154-(236*forward/depth).clamp(-340,340))
-+}
-+fn map(a:&Api,(cx,cy):Point,heading:Point,z:i32)->bool{
-+    static mut R:Raster=Raster{bits:[0;30*110],line:[0;466]};
-+    let r=unsafe{&mut *core::ptr::addr_of_mut!(R)};
-+    r.bits.fill(0);
++fn roads(s:&mut screen::Screen,(cx,cy):Point,(east,north):Point,z:i32)->bool{
++    // One event loop owns this fixed fade table. Its centre does not move during free driving.
++    static mut FADE:map::Fade=map::Fade::new();
++    let fade=unsafe{&mut *core::ptr::addr_of_mut!(FADE)};
++    fade.free_drive();
++    let mut found=false;
++    let project=|(x,y):Point|{
++        let right=(x*north-y*east)/z;
++        let ahead=(x*east+y*north)/z;
++        let depth=(460*16+ahead).max(240*16);
++        (233*16+8+right*920/(depth/8),278*16+8-ahead*690/(depth/8))
++    };
 +    let mut p=ROADS;
 +    while !p.is_empty(){
 +        let gx=p[0]as i32*2048;let gy=p[1]as i32*2048;
@@ -399,9 +423,9 @@
 +        let mut data=&p[4..4+len];p=&p[4+len..];
 +        if (cx-gx-1024).abs().max((cy-gy-1024).abs())>3400{continue}
 +        while !data.is_empty(){
-+            let n=data[0]&127;
-+            let(mut x,mut y)=(gx+short(&data[1..])as i32-cx,gy+short(&data[3..])as i32-cy);
-+            data=&data[5..];
++            let major=data[0]&128!=0;let n=data[0]&127;
++            let(mut x,mut y)=(gx+(short(&data[1..])&2047)as i32-cx,gy+(short(&data[2..])>>3)as i32-cy);
++            data=&data[4..];
 +            for _ in 1..n{
 +                let old=(x,y);
 +                if data[0]==128{
@@ -411,14 +435,12 @@
 +                    x+=data[0]as i8 as i32;y+=data[1]as i8 as i32;
 +                    data=&data[2..]
 +                }
-+                if (old.0.min(x)>z*4)||(old.0.max(x)< -z*4)||(old.1.min(y)>z*4)||(old.1.max(y)< -z*4){continue}
-+                let u=project(old,heading,z);let v=project((x,y),heading,z);
-+                if u.0.min(v.0)<466 && u.0.max(v.0)>=0 && u.1.min(v.1)<220 && u.1.max(v.1)>=0{r.line(u,v)}
++                if (old.0.min(x)>z*10)||(old.0.max(x)< -z*10)||(old.1.min(y)>z*10)||(old.1.max(y)< -z*10){continue}
++                found|=fade.street(s,project(old),project((x,y)),major);
 +            }
 +        }
 +    }
-+    r.paint(a);
-+    r.bits.iter().any(|b|*b!=0)
++    found
 +}
 +
 +fn main(a:&'static Api)->i32{
@@ -427,6 +449,7 @@
 +    let mut zoom=1i32;let mut dirty=true;
 +    let mut pos=None;let mut base:Option<(Point,u32)>=None;
 +    let mut heading=(0,1024);let mut speed=None;let mut seen=0u32;let mut touched=0u32;
++    let mut display=a.display().ok();
 +    loop{
 +        if enabled && ((!awake && a.now().wrapping_sub(touched)>60000) || (pos.is_none() && a.now().wrapping_sub(seen)>180000)){
 +            a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);base=None;pos=None;speed=None;dirty=true;
@@ -436,32 +459,21 @@
 +        }
 +        if dirty && !paused{
 +            dirty=false;
-+            ui::clear(a);
-+            if enabled && pos.is_none(){
-+                t(a,122,"ATLAS   /   MV",26,326,LIME);
-+                t(a,211,"Finding GPS",44,380,W);
-+                t(a,267,"Move outdoors",26,310,ui::G);
-+            }else{
++            let paint=|mut screen:screen::Screen|{
++                screen.clear();
 +                let center=pos.unwrap_or_else(||position(735095000,41755000));
-+                let found=map(a,center,heading,[154,96,57][zoom as usize]);
-+                if enabled {
-+                    let mut buf=[0u8;10];
-+                    t(a,63,speed.map_or("--",|v|ui::num(&mut buf,v)),59,202,W);
-+                    t(a,104,"KM/H",20,130,LIME);
-+                    for i in 0..38i16{
-+                        let w=1+i*9/17;
-+                        a.rect(233-w,258+i,w as u16*2,1,LIME);
-+                    }
-+                    if !found{t(a,175,"No roads nearby",26,330,W)}
-+                }else{
-+                    t(a,62,"ATLAS",37,204,W);
-+                    t(a,103,if unsupported{"GPS unavailable"}else{"MALE PREVIEW"},20,265,LIME);
-+                }
-+            }
-+            ui::button(a,375,248,52,if enabled{"Stop GPS"}else{"Start GPS"},if enabled{0x2926}else{LIME},if enabled{W}else{0});
-+            if enabled {t(a,422,if awake{"Hold on"}else{"Hold off"},20,166,ui::G)}
-+            else {t(a,422,"OSM / OMT",18,165,ui::G)}
-+            a.show();
++                let found=(!enabled||pos.is_some()) && roads(&mut screen,center,heading,[96,64,32][zoom as usize]);
++                let status=if !enabled{if unsupported{"GPS unavailable"}else{"Start GPS"}}
++                    else if pos.is_none(){"Finding GPS"}else if found{"Driving"}else{"No streets"};
++                let foot=if !enabled{"OSM / OMT"}else if awake{"Hold on"}else{"Hold off"};
++                view::offline(&mut screen,enabled,pos.is_some(),speed,"Atlas",status,foot);
++            };
++            if let Some(out)=display.as_mut(){
++                if let Ok(Some(mut frame))=out.try_acquire(){
++                    paint(screen::Screen::Px(frame.pixels()));
++                    dirty=frame.present().is_err();
++                }else{dirty=true;}
++            }else{paint(screen::Screen::Api(a));a.show();}
 +        }
 +        match a.event(if enabled{1200}else{u32::MAX}){
 +            Some(e) if e.kind==BUTTON=>break,
@@ -506,26 +518,41 @@
 +}
 --- /dev/null
 +++ b/Atlas/Cargo.toml
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,8 @@
 +[package]
 +name="orbit-atlas"
 +version.workspace=true
 +edition.workspace=true
 +[dependencies]
 +cmf-wp2-app.workspace=true
++
++cmf-wp2-ui.workspace=true
 --- /dev/null
 +++ b/Local/src/main.rs
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,157 @@
 +#![no_std]
 +#![no_main]
 +use cmf_wp2_app::*;
-+#[path = "../../ui/mod.rs"]
-+mod ui;
-+use ui::{W,t};
++#[allow(dead_code)]
++#[path="../../VelaNav/src/proto.rs"] mod proto;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/screen.rs"] mod screen;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/font.rs"] mod font;
++#[allow(dead_code)]
++#[path="../../ui/drive_fonts.rs"] mod fonts;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/sign.rs"] mod sign;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/map.rs"] mod map;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/view.rs"] mod view;
++#[allow(dead_code)]
++#[path="../../VelaNav/src/cue.rs"] mod cue;
 +cmf_wp2_app::entry!(main);
 +cmf_wp2_app::app_icon!();
 +cmf_wp2_app::app_features!(cmf_wp2_app::PAGE, cmf_wp2_app::MODEL_WP2);
-+const LIME:u16=0xcfe9;
++
 +// Studio replaces only the reserved data bytes in the packaged app.
 +const CAP:usize=6400;
 +#[used]
@@ -545,69 +572,46 @@
 +}
 +fn short(p:&[u8])->usize{u16::from_le_bytes([p[0],p[1]])as usize}
 +
-+struct Raster{arrows:[u8;30*110],bits:[u8;30*110],line:[u16;466]}
-+impl Raster{
-+    fn line(bits:&mut[u8],(x,y):Point,(u,v):Point){
-+        let (x,y,u,v)=(x/2,y/2,u/2,v/2);
-+        let n=(x-u).abs().max((y-v).abs()).max(1);
-+        for i in 0..=n {
-+            let (a,b)=(x+(u-x)*i/n,y+(v-y)*i/n);
-+            if (0..233).contains(&a)&&(0..110).contains(&b){
-+                bits[b as usize*30+a as usize/8]|=1<<(a%8);
-+            }
-+        }
-+    }
-+    fn paint(&mut self,a:&Api){
-+        for y in 0..220 {
-+            let shade=7+y as u16/15;
-+            let fg=(shade<<11)|((shade*2+7)<<5)|(shade+5);
-+            for x in 0..466{
-+                self.line[x]=if self.arrows[y/2*30+x/16]&(1<<(x/2%8))!=0{LIME}else if self.bits[y/2*30+x/16]&(1<<(x/2%8))!=0 {fg}else{0x0863};
-+            }
-+            a.pixels(&self.line,0,124+y as i16,466,1);
-+        }
-+    }
-+}
-+// Positions in ~2 metre units. Rotate to vehicle heading before projection.
-+fn project((x,y):Point,(east,north):Point,z:i32)->Point{
-+    let right=(x*north-y*east)/1024;
-+    let forward=(x*east+y*north)/1024;
-+    let depth=(forward+z).max(z/2);
-+    (233+(right*294/depth).clamp(-580,580),154-(236*forward/depth).clamp(-340,340))
-+}
-+fn map(a:&Api,(cx,cy):Point,heading:Point,z:i32)->bool{
-+    static mut R:Raster=Raster{arrows:[0;30*110],bits:[0;30*110],line:[0;466]};
-+    let r=unsafe{&mut *core::ptr::addr_of_mut!(R)};
-+    r.bits.fill(0);
-+    r.arrows.fill(0);
++fn roads(s:&mut screen::Screen,(cx,cy):Point,(east,north):Point,z:i32)->bool{
++    // One event loop owns this fixed fade table. Its centre does not move during free driving.
++    static mut FADE:map::Fade=map::Fade::new();
++    let fade=unsafe{&mut *core::ptr::addr_of_mut!(FADE)};
++    fade.free_drive();
++    let mut found=false;
++    let project=|(x,y):Point|{
++        let right=(x*north-y*east)/z;
++        let ahead=(x*east+y*north)/z;
++        let depth=(460*16+ahead).max(240*16);
++        (233*16+8+right*920/(depth/8),278*16+8-ahead*690/(depth/8))
++    };
 +    if cx.abs()>4500 || cy.abs()>4500 {return false}
 +    let count=short(&area()[28..]).min(CAP);
 +    for item in area()[32..].chunks_exact(9).take(count){
 +        let val=|k:usize| short(&item[k..])as i16 as i32;
 +        let (x,y,u,v)=(val(0)-cx,val(2)-cy,val(4)-cx,val(6)-cy);
-+        if x.min(u)>z*4 || x.max(u)< -z*4 || y.min(v)>z*4 || y.max(v)< -z*4 {continue}
-+        let p=project((x,y),heading,z);
-+        let q=project((u,v),heading,z);
-+        if p.0.min(q.0)>=466 || p.0.max(q.0)<0 || p.1.min(q.1)>=220 || p.1.max(q.1)<0 {continue}
-+        Raster::line(&mut r.bits,p,q);
++        if x.min(u)>z*10 || x.max(u)< -z*10 || y.min(v)>z*10 || y.max(v)< -z*10 {continue}
++        let p=project((x,y));
++        let q=project((u,v));
++        if !fade.street(s,p,q,false){continue}
++        found=true;
++        let p=(p.0/16,p.1/16);
++        let q=(q.0/16,q.1/16);
 +        let (dx,dy)=(q.0-p.0,q.1-p.1);
 +        let d=(dx*dx+dy*dy).isqrt();
 +        let (mx,my)=((p.0+q.0)/2,(p.1+q.1)/2);
-+        if item[8]!=0 && d>=if item[8]==2{52}else{26} && (15..451).contains(&mx) && (15..205).contains(&my){
-+            
-+            for direction in [1,-1]{
-+                if direction<0 && item[8]!=2{break}
-+                let tip=if item[8]==2{11}else{5};
-+                let (i,j)=(dx*direction,dy*direction);
-+                for side in [1,-1]{
-+                    Raster::line(&mut r.arrows,(mx+i*tip/d,my+j*tip/d),(mx+(i*(tip-9)+side*j*6)/d,my+(j*(tip-9)-side*i*6)/d));
-+                }
++        let dist=(mx-233)*(mx-233)+(my-278)*(my-278);
++        if item[8]!=0 && d>=if item[8]==2{55}else{34} && (625..14500).contains(&dist){
++            let light=(170-dist/130)as u8;
++            for sign in [1,-1] {
++                if sign<0 && item[8]!=2{break}
++                let tip=if item[8]==2{9}else{3};
++                let (i,j)=(dx*sign,dy*sign);
++                let arm=|side:i32|(mx*16+(i*(tip-6)+side*j*4)*16/d,my*16+(j*(tip-6)-side*i*4)*16/d);
++                map::route(s,[arm(-1),(mx*16+i*tip*16/d,my*16+j*tip*16/d),arm(1)].into_iter(),2,cmf_wp2_ui::Rgb(light,light,light));
 +            }
-+            
 +        }
 +    }
-+    r.paint(a);
-+    r.bits.iter().any(|b|*b!=0)
++    found
 +}
 +
 +fn main(a:&'static Api)->i32{
@@ -616,6 +620,7 @@
 +    let mut zoom=1i32;let mut dirty=true;
 +    let mut pos=None;let mut base:Option<(Point,u32)>=None;
 +    let mut heading=(0,1024);let mut speed=None;let mut seen=0u32;let mut touched=0u32;
++    let mut display=a.display().ok();
 +    loop{
 +        if enabled && ((!awake && a.now().wrapping_sub(touched)>60000) || (pos.is_none() && a.now().wrapping_sub(seen)>180000)){
 +            a.gps(false);enabled=false;awake=false;a.keep_screen_on(false);base=None;pos=None;speed=None;dirty=true;
@@ -625,32 +630,21 @@
 +        }
 +        if dirty && !paused{
 +            dirty=false;
-+            ui::clear(a);
-+            if enabled && pos.is_none(){
-+                t(a,122,"ORBIT LOCAL",26,326,LIME);
-+                t(a,211,"Finding GPS",44,380,W);
-+                t(a,267,"Move outdoors",26,310,ui::G);
-+            }else{
++            let paint=|mut screen:screen::Screen|{
++                screen.clear();
 +                let center=pos.unwrap_or_else(||(0,0));
-+                let found=map(a,center,heading,[154,96,57][zoom as usize]);
-+                if enabled {
-+                    let mut buf=[0u8;10];
-+                    t(a,63,speed.map_or("--",|v|ui::num(&mut buf,v)),59,202,W);
-+                    t(a,104,"KM/H",20,130,LIME);
-+                    for i in 0..38i16{
-+                        let w=1+i*9/17;
-+                        a.rect(233-w,258+i,w as u16*2,1,LIME);
-+                    }
-+                    if !found{t(a,175,"No roads nearby",26,330,W)}
-+                }else{
-+                    t(a,62,"LOCAL",37,204,W);
-+                    t(a,103,if unsupported{"GPS unavailable"}else{"AREA PREVIEW"},20,265,LIME);
-+                }
-+            }
-+            ui::button(a,375,248,52,if enabled{"Stop GPS"}else{"Start GPS"},if enabled{0x2926}else{LIME},if enabled{W}else{0});
-+            if enabled {t(a,422,if awake{"Hold on"}else{"Hold off"},20,166,ui::G)}
-+            else {t(a,422,"OSM / OMT",18,165,ui::G)}
-+            a.show();
++                let found=(!enabled||pos.is_some()) && roads(&mut screen,center,heading,[96,64,32][zoom as usize]);
++                let status=if !enabled{if unsupported{"GPS unavailable"}else{"Start GPS"}}
++                    else if pos.is_none(){"Finding GPS"}else if found{"Driving"}else{"No streets"};
++                let foot=if !enabled{"OSM / OMT"}else if awake{"Hold on"}else{"Hold off"};
++                view::offline(&mut screen,enabled,pos.is_some(),speed,"Local",status,foot);
++            };
++            if let Some(out)=display.as_mut(){
++                if let Ok(Some(mut frame))=out.try_acquire(){
++                    paint(screen::Screen::Px(frame.pixels()));
++                    dirty=frame.present().is_err();
++                }else{dirty=true;}
++            }else{paint(screen::Screen::Api(a));a.show();}
 +        }
 +        match a.event(if enabled{1200}else{u32::MAX}){
 +            Some(e) if e.kind==BUTTON=>break,
@@ -695,10 +689,473 @@
 +}
 --- /dev/null
 +++ b/Local/Cargo.toml
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,8 @@
 +[package]
 +name="orbit-local"
 +version.workspace=true
 +edition.workspace=true
 +[dependencies]
 +cmf-wp2-app.workspace=true
++
++cmf-wp2-ui.workspace=true
+--- a/VelaNav/src/map.rs
++++ b/VelaNav/src/map.rs
+@@ -148,15 +148,7 @@
+     /// Seeds the car and the route ahead, then spreads: a two-pass chamfer distance, 2 a cell straight and 3
+     /// diagonally.
+     pub fn build(&mut self, m: &Model, lens: &Lens, colours: [Rgb; 2]) {
+-        if self.ramp[0][SHADES - 1][COVER] == 0 {
+-            for (ramp, c) in self.ramp.iter_mut().zip(colours) {
+-                for (i, v) in ramp.iter_mut().enumerate() {
+-                    *v = shade_of(Rgb(0, 0, 0).mix(c, i as i32 * ONE / (SHADES as i32 - 1)).rgb565());
+-                }
+-            }
+-        }
+-        self.d.fill(250);
+-        self.seed((CAR.0 * SUB, CAR.1 * SUB));
++        self.reset(colours);
+         if m.route_len >= 2 {
+             let from = (m.state.progress as usize).clamp(1, m.route_len) - 1;
+             stretches(m.route[from..m.route_len].iter().map(|p| lens.to(*p)), 0, |a, b| {
+@@ -168,6 +160,43 @@
+                 }
+             });
+         }
++        self.spread();
++    }
++
++    fn reset(&mut self,colours:[Rgb;2]) {
++        if self.ramp[0][SHADES - 1][COVER] == 0 {
++            for (ramp, c) in self.ramp.iter_mut().zip(colours) {
++                for (i, v) in ramp.iter_mut().enumerate() {
++                    *v = shade_of(Rgb(0, 0, 0).mix(c, i as i32 * ONE / (SHADES as i32 - 1)).rgb565());
++                }
++            }
++        }
++        self.d.fill(250);
++        self.seed((CAR.0 * SUB, CAR.1 * SUB));
++    }
++
++    pub fn free_drive(&mut self) {
++        if self.ramp[0][SHADES - 1][COVER] == 0 {
++            self.reset([crate::view::ROAD_MINOR,crate::view::ROAD_MAJOR]);
++            self.spread();
++        }
++    }
++
++    pub fn street(&self,s:&mut Screen,a:Pt,b:Pt,major:bool)->bool {
++        let w=if major {5} else {3};
++        let mut visible=false;
++        stretches([a,b].into_iter(),w,|p,q|band(s,p,q,w,|x,y|self.at(major,x,y)));
++        let mut p=a;
++        let mut q=b;
++        p.0-=CAR.0*SUB;p.1-=CAR.1*SUB;
++        q.0-=CAR.0*SUB;q.1-=CAR.1*SUB;
++        if let Some((p,q))=clip(p,q,-150*SUB,150*SUB) {
++            visible=self.at(major,(p.0+q.0)/32+CAR.0,(p.1+q.1)/32+CAR.1).is_some();
++        }
++        visible
++    }
++
++    fn spread(&mut self) {
+         // no distance passes 250 + 3, so plain sums do
+         for y in 1..=CELLS {
+             let (above, row) = self.d[(y - 1) * ROW..(y + 1) * ROW].split_at_mut(ROW);
+--- /dev/null
++++ b/ui/drive_fonts.rs
+@@ -0,0 +1,395 @@
++//! Subset for offline GPS from Noto Sans (SIL Open Font License 1.1, `fonts/OFL.txt`). Do not edit.
++
++use crate::font::{Font, Glyph};
++
++/// NotoSans-Bold at 84 px: 12 glyphs, 4656 B of runs of 4-bit coverage.
++pub static XL: Font = Font {
++    ascent: 90,
++    descent: 25,
++    cap: 60,
++    rle: true,
++    glyphs: &[
++        Glyph { c: '0', adv: 48, x: 3, y: -61, w: 42, h: 62, off: 0 },
++        Glyph { c: '1', adv: 48, x: 5, y: -60, w: 30, h: 60, off: 501 },
++        Glyph { c: '2', adv: 48, x: 3, y: -61, w: 43, h: 61, off: 798 },
++        Glyph { c: '3', adv: 48, x: 3, y: -61, w: 42, h: 62, off: 1238 },
++        Glyph { c: '4', adv: 48, x: 1, y: -60, w: 46, h: 60, off: 1735 },
++        Glyph { c: '5', adv: 48, x: 4, y: -60, w: 41, h: 61, off: 2174 },
++        Glyph { c: '6', adv: 48, x: 2, y: -61, w: 44, h: 62, off: 2619 },
++        Glyph { c: '7', adv: 48, x: 2, y: -60, w: 44, h: 60, off: 3161 },
++        Glyph { c: '8', adv: 48, x: 2, y: -61, w: 43, h: 62, off: 3516 },
++        Glyph { c: '9', adv: 48, x: 2, y: -61, w: 43, h: 62, off: 4062 },
++        Glyph { c: '.', adv: 24, x: 4, y: -13, w: 15, h: 14, off: 4585 },
++        Glyph { c: ' ', adv: 22, x: 0, y: 0, w: 0, h: 0, off: 4656 },
++    ],
++    bits: &[
++        13, 32, 96, 144, 192, 208, 224, 241, 224, 208, 176, 128, 80, 16, 13, 10, 16, 112, 208, 253, 176, 64, 11, 9,
++        112, 224, 255, 241, 192, 48, 9, 7, 48, 192, 255, 245, 128, 8, 6, 48, 224, 255, 247, 176, 16, 6, 5, 48,
++        224, 255, 249, 176, 6, 4, 16, 224, 255, 251, 144, 5, 4, 176, 255, 253, 80, 4, 3, 96, 255, 254, 224, 16,
++        3, 2, 16, 224, 253, 208, 177, 208, 253, 128, 3, 2, 112, 252, 160, 32, 3, 48, 176, 252, 32, 2, 2, 224,
++        251, 112, 7, 144, 251, 128, 2, 1, 64, 251, 160, 9, 192, 250, 224, 16, 1, 1, 160, 250, 224, 16, 9, 48,
++        251, 80, 1, 1, 224, 250, 144, 11, 176, 250, 160, 1, 0, 64, 251, 64, 11, 96, 251, 1, 0, 112, 250, 224,
++        12, 16, 251, 64, 0, 0, 176, 250, 176, 13, 208, 250, 128, 0, 0, 224, 250, 128, 13, 144, 250, 176, 0, 16,
++        251, 96, 13, 112, 250, 224, 0, 64, 251, 48, 13, 64, 251, 32, 96, 251, 16, 13, 32, 251, 64, 128, 251, 14,
++        16, 251, 96, 144, 250, 224, 15, 224, 250, 128, 160, 250, 192, 15, 208, 250, 160, 192, 250, 192, 15, 192, 250, 176,
++        208, 250, 176, 15, 176, 250, 192, 208, 250, 160, 15, 176, 250, 208, 224, 250, 160, 15, 160, 250, 208, 224, 250, 160,
++        15, 160, 250, 224, 224, 250, 144, 15, 160, 250, 224, 224, 250, 144, 15, 160, 250, 224, 224, 250, 160, 15, 160, 250,
++        208, 224, 250, 160, 15, 160, 250, 208, 208, 250, 160, 15, 176, 250, 208, 192, 250, 176, 15, 176, 250, 192, 176, 250,
++        176, 15, 192, 250, 176, 160, 250, 192, 15, 208, 250, 160, 144, 250, 208, 15, 224, 250, 128, 112, 251, 14, 16, 251,
++        112, 80, 251, 16, 13, 32, 251, 80, 48, 251, 48, 13, 64, 251, 48, 0, 251, 80, 13, 96, 251, 0, 0, 192,
++        250, 128, 13, 144, 250, 208, 0, 0, 144, 250, 176, 13, 192, 250, 160, 0, 0, 80, 250, 224, 12, 16, 251, 96,
++        0, 0, 16, 251, 64, 11, 80, 251, 32, 0, 1, 176, 250, 144, 11, 176, 250, 224, 1, 1, 96, 250, 224, 16,
++        9, 48, 251, 144, 1, 1, 16, 251, 144, 9, 176, 251, 48, 1, 2, 144, 251, 112, 7, 144, 251, 208, 2, 2,
++        48, 252, 160, 32, 3, 48, 176, 252, 96, 2, 3, 160, 253, 208, 177, 208, 253, 208, 3, 3, 32, 255, 255, 80,
++        3, 4, 112, 255, 253, 160, 4, 5, 176, 255, 251, 208, 16, 4, 5, 16, 192, 255, 249, 224, 48, 5, 6, 16,
++        192, 255, 247, 224, 48, 6, 7, 16, 160, 255, 245, 192, 32, 7, 9, 80, 208, 255, 241, 224, 112, 9, 11, 80,
++        192, 253, 192, 96, 16, 10, 13, 16, 96, 144, 176, 208, 224, 241, 224, 208, 176, 144, 96, 32, 13, 15, 1, 80,
++        249, 160, 15, 0, 128, 250, 160, 14, 16, 176, 251, 160, 13, 32, 208, 252, 160, 12, 64, 224, 253, 160, 11, 112,
++        255, 160, 10, 144, 255, 240, 160, 8, 32, 192, 255, 241, 160, 7, 48, 208, 255, 242, 160, 6, 80, 255, 244, 160,
++        5, 128, 255, 245, 160, 3, 16, 176, 255, 246, 160, 2, 32, 208, 255, 247, 160, 1, 64, 224, 255, 248, 160, 0,
++        112, 253, 161, 250, 160, 144, 253, 160, 0, 176, 250, 160, 112, 252, 128, 1, 176, 250, 160, 0, 160, 250, 112, 2,
++        192, 250, 160, 0, 16, 192, 247, 224, 64, 3, 192, 250, 160, 1, 32, 224, 245, 192, 32, 4, 208, 250, 160, 2,
++        64, 244, 160, 16, 5, 208, 250, 160, 3, 112, 242, 112, 7, 224, 250, 160, 4, 144, 224, 64, 8, 224, 250, 160,
++        5, 32, 9, 224, 250, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0, 251, 160, 15, 0,
++        251, 160, 15, 0, 251, 160, 12, 16, 64, 112, 160, 192, 208, 225, 240, 225, 208, 160, 128, 80, 16, 13, 10, 80,
++        176, 255, 176, 80, 11, 7, 32, 128, 224, 255, 243, 208, 96, 9, 5, 16, 128, 255, 248, 192, 32, 7, 4, 80,
++        208, 255, 250, 224, 64, 6, 3, 144, 255, 254, 64, 5, 1, 32, 192, 255, 255, 240, 48, 4, 0, 48, 224, 255,
++        255, 241, 208, 16, 3, 80, 255, 255, 244, 128, 3, 80, 255, 255, 244, 224, 32, 2, 0, 112, 255, 255, 244, 128,
++        2, 1, 160, 251, 224, 160, 96, 48, 16, 0, 16, 48, 96, 192, 253, 208, 2, 2, 192, 248, 208, 96, 9, 96,
++        253, 32, 1, 2, 16, 208, 245, 224, 96, 12, 80, 252, 80, 1, 3, 48, 224, 243, 160, 16, 14, 176, 251, 112,
++        1, 4, 80, 241, 224, 80, 15, 0, 80, 251, 128, 1, 5, 112, 192, 32, 15, 1, 32, 251, 144, 1, 15, 10,
++        16, 251, 128, 1, 15, 11, 251, 112, 1, 15, 10, 16, 251, 80, 1, 15, 10, 64, 251, 48, 1, 15, 10, 112,
++        251, 2, 15, 10, 192, 250, 176, 2, 15, 9, 48, 251, 96, 2, 15, 9, 176, 250, 224, 16, 2, 15, 8, 96,
++        251, 144, 3, 15, 7, 32, 224, 251, 32, 3, 15, 7, 192, 251, 128, 4, 15, 6, 144, 251, 208, 16, 4, 15,
++        5, 112, 252, 64, 5, 15, 4, 96, 252, 128, 6, 15, 3, 80, 252, 192, 7, 15, 2, 64, 252, 208, 16, 7,
++        15, 1, 48, 224, 251, 224, 48, 8, 15, 0, 32, 224, 251, 224, 48, 9, 15, 32, 224, 252, 64, 10, 14, 32,
++        208, 252, 64, 11, 13, 32, 208, 252, 80, 12, 12, 32, 208, 252, 80, 13, 11, 32, 208, 252, 64, 14, 10, 32,
++        208, 251, 224, 64, 15, 9, 16, 208, 251, 224, 48, 15, 0, 8, 16, 208, 251, 224, 48, 15, 1, 7, 16, 208,
++        251, 208, 32, 15, 2, 6, 16, 208, 251, 208, 32, 15, 3, 5, 16, 192, 251, 192, 16, 15, 4, 4, 16, 192,
++        251, 192, 16, 15, 5, 3, 16, 192, 251, 176, 16, 15, 6, 2, 16, 192, 251, 176, 16, 15, 7, 1, 16, 192,
++        251, 160, 15, 9, 0, 16, 192, 255, 255, 246, 64, 16, 192, 255, 255, 247, 64, 144, 255, 255, 248, 64, 160, 255,
++        255, 248, 64, 160, 255, 255, 248, 64, 160, 255, 255, 248, 64, 160, 255, 255, 248, 64, 160, 255, 255, 248, 64, 160,
++        255, 255, 248, 64, 160, 255, 255, 248, 64, 160, 255, 255, 248, 64, 10, 48, 96, 128, 160, 192, 208, 225, 240, 225,
++        208, 192, 176, 128, 80, 48, 13, 6, 16, 96, 160, 224, 255, 240, 224, 144, 64, 10, 4, 48, 160, 224, 255, 246,
++        208, 80, 8, 2, 64, 192, 255, 251, 192, 48, 6, 0, 48, 192, 255, 255, 112, 5, 96, 255, 255, 242, 128, 4,
++        32, 224, 255, 255, 242, 96, 3, 0, 112, 255, 255, 242, 224, 32, 2, 1, 192, 255, 255, 242, 160, 2, 1, 32,
++        224, 251, 208, 192, 177, 192, 224, 255, 240, 16, 1, 2, 112, 247, 208, 128, 48, 6, 32, 96, 208, 253, 96, 1,
++        3, 192, 244, 192, 80, 11, 16, 144, 252, 160, 1, 3, 32, 224, 241, 208, 96, 15, 176, 251, 192, 1, 4, 112,
++        240, 128, 16, 15, 0, 48, 251, 208, 1, 5, 48, 15, 3, 208, 250, 224, 1, 15, 10, 144, 250, 208, 1, 15,
++        10, 128, 250, 176, 1, 15, 10, 128, 250, 160, 1, 15, 10, 160, 250, 96, 1, 15, 10, 208, 250, 32, 1, 15,
++        9, 64, 250, 176, 2, 15, 9, 192, 250, 64, 2, 15, 8, 144, 250, 160, 3, 15, 6, 64, 192, 250, 208, 16,
++        3, 15, 2, 16, 64, 128, 192, 251, 208, 32, 4, 8, 96, 181, 192, 208, 224, 254, 192, 16, 5, 8, 128, 255,
++        246, 128, 7, 8, 128, 255, 244, 176, 48, 8, 8, 128, 255, 241, 224, 160, 48, 10, 8, 128, 255, 240, 112, 16,
++        12, 8, 128, 255, 242, 208, 160, 96, 16, 8, 8, 128, 255, 246, 176, 48, 6, 8, 128, 255, 248, 176, 32, 4,
++        8, 128, 255, 249, 224, 64, 3, 8, 128, 255, 251, 80, 2, 14, 17, 32, 48, 80, 112, 160, 208, 254, 224, 48,
++        1, 15, 6, 48, 144, 253, 208, 1, 15, 8, 32, 192, 252, 96, 0, 15, 9, 16, 208, 251, 192, 0, 15, 10,
++        80, 252, 32, 15, 11, 224, 251, 96, 15, 11, 176, 251, 128, 15, 11, 144, 251, 144, 15, 11, 144, 251, 160, 15,
++        11, 176, 251, 144, 15, 11, 208, 251, 144, 15, 10, 32, 252, 112, 15, 10, 144, 252, 64, 112, 48, 15, 7, 48,
++        253, 16, 192, 240, 176, 64, 15, 4, 32, 208, 252, 176, 0, 192, 242, 208, 144, 64, 15, 0, 80, 224, 253, 96,
++        0, 192, 245, 224, 160, 112, 64, 16, 8, 48, 112, 208, 254, 208, 1, 192, 250, 224, 208, 179, 192, 208, 255, 242,
++        96, 1, 192, 255, 255, 244, 176, 2, 192, 255, 255, 243, 224, 32, 2, 192, 255, 255, 242, 224, 48, 3, 192, 255,
++        255, 241, 224, 48, 4, 192, 255, 255, 240, 176, 16, 5, 192, 255, 254, 208, 96, 7, 16, 80, 160, 255, 250, 208,
++        112, 9, 2, 16, 80, 144, 192, 255, 243, 208, 144, 48, 11, 6, 16, 64, 96, 128, 160, 192, 209, 225, 241, 224,
++        209, 176, 144, 112, 80, 16, 14, 15, 9, 144, 250, 96, 6, 15, 8, 64, 251, 96, 6, 15, 7, 16, 208, 251,
++        96, 6, 15, 7, 160, 252, 96, 6, 15, 6, 80, 253, 96, 6, 15, 5, 16, 224, 253, 96, 6, 15, 5, 160,
++        254, 96, 6, 15, 4, 80, 255, 96, 6, 15, 3, 16, 224, 255, 96, 6, 15, 3, 160, 255, 240, 96, 6, 15,
++        2, 80, 255, 241, 96, 6, 15, 1, 16, 224, 255, 241, 96, 6, 15, 1, 160, 255, 242, 96, 6, 15, 0, 80,
++        255, 243, 96, 6, 15, 16, 224, 247, 224, 250, 96, 6, 15, 160, 247, 208, 128, 250, 96, 6, 14, 96, 248, 96,
++        144, 250, 96, 6, 13, 32, 224, 247, 208, 0, 144, 250, 96, 6, 13, 176, 248, 96, 0, 160, 250, 96, 6, 12,
++        96, 248, 192, 1, 176, 250, 96, 6, 11, 32, 224, 248, 48, 1, 192, 250, 96, 6, 11, 176, 248, 128, 2, 192,
++        250, 96, 6, 10, 96, 248, 208, 3, 208, 250, 96, 6, 9, 32, 224, 248, 48, 3, 208, 250, 96, 6, 9, 176,
++        248, 128, 4, 224, 250, 96, 6, 8, 96, 248, 208, 5, 224, 250, 96, 6, 7, 32, 224, 248, 48, 5, 224, 250,
++        96, 6, 7, 176, 248, 128, 6, 224, 250, 96, 6, 6, 112, 248, 208, 16, 6, 224, 250, 96, 6, 5, 32, 224,
++        248, 48, 7, 224, 250, 96, 6, 5, 192, 248, 128, 8, 224, 250, 96, 6, 4, 112, 248, 208, 16, 8, 224, 250,
++        96, 6, 3, 32, 249, 64, 9, 224, 250, 96, 6, 3, 192, 248, 144, 10, 224, 250, 96, 6, 2, 112, 248, 208,
++        16, 10, 224, 250, 96, 6, 1, 48, 249, 64, 11, 224, 250, 96, 6, 1, 192, 248, 144, 12, 224, 250, 96, 6,
++        0, 112, 248, 208, 16, 12, 224, 250, 96, 6, 48, 255, 255, 251, 144, 144, 255, 255, 251, 144, 144, 255, 255, 251,
++        144, 144, 255, 255, 251, 144, 144, 255, 255, 251, 144, 144, 255, 255, 251, 144, 144, 255, 255, 251, 144, 144, 255, 255,
++        251, 144, 144, 255, 255, 251, 144, 96, 191, 184, 251, 192, 181, 112, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250,
++        96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250,
++        96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250,
++        96, 6, 15, 9, 224, 250, 96, 6, 15, 9, 224, 250, 96, 6, 2, 112, 255, 255, 16, 3, 2, 128, 255, 255,
++        16, 3, 2, 144, 255, 255, 16, 3, 2, 176, 255, 255, 16, 3, 2, 192, 255, 255, 16, 3, 2, 208, 255, 255,
++        16, 3, 2, 224, 255, 255, 16, 3, 2, 255, 255, 240, 16, 3, 1, 16, 255, 255, 240, 16, 3, 1, 32, 255,
++        255, 240, 16, 3, 1, 48, 255, 255, 240, 16, 3, 1, 64, 250, 144, 15, 9, 1, 96, 250, 128, 15, 9, 1,
++        112, 250, 96, 15, 9, 1, 128, 250, 80, 15, 9, 1, 144, 250, 48, 15, 9, 1, 160, 250, 32, 15, 9, 1,
++        176, 250, 16, 15, 9, 1, 192, 249, 224, 15, 10, 1, 208, 249, 208, 15, 10, 1, 250, 192, 15, 10, 0, 16,
++        250, 160, 15, 10, 0, 32, 250, 160, 80, 128, 160, 192, 225, 241, 224, 208, 192, 144, 96, 32, 12, 0, 48, 255,
++        249, 208, 112, 32, 9, 0, 64, 255, 252, 144, 16, 7, 0, 80, 255, 253, 224, 80, 6, 0, 96, 255, 255, 128,
++        5, 0, 112, 255, 255, 240, 144, 4, 0, 128, 255, 255, 241, 112, 3, 0, 160, 255, 255, 242, 48, 2, 0, 96,
++        255, 255, 242, 208, 2, 1, 32, 144, 247, 224, 192, 178, 192, 224, 255, 242, 80, 1, 3, 32, 160, 240, 208, 144,
++        96, 48, 16, 6, 16, 64, 144, 224, 254, 208, 1, 5, 16, 15, 128, 254, 48, 0, 15, 7, 48, 224, 252, 112,
++        0, 15, 8, 64, 252, 176, 0, 15, 9, 144, 251, 208, 0, 15, 9, 48, 252, 16, 15, 10, 208, 251, 16, 15,
++        10, 176, 251, 32, 15, 10, 160, 251, 48, 15, 10, 144, 251, 32, 15, 10, 160, 251, 16, 15, 10, 192, 250, 224,
++        0, 15, 9, 16, 251, 208, 0, 15, 9, 80, 251, 160, 0, 15, 9, 208, 251, 96, 0, 176, 80, 15, 6, 128,
++        252, 32, 0, 208, 240, 208, 112, 32, 15, 2, 112, 252, 192, 1, 208, 243, 192, 112, 48, 13, 64, 192, 253, 96,
++        1, 208, 246, 224, 176, 128, 80, 48, 32, 16, 0, 17, 48, 80, 128, 208, 254, 208, 2, 208, 255, 255, 243, 80,
++        2, 208, 255, 255, 242, 160, 3, 208, 255, 255, 241, 208, 16, 3, 208, 255, 255, 240, 224, 32, 4, 208, 255, 255,
++        208, 32, 5, 208, 255, 254, 176, 16, 6, 208, 255, 252, 224, 96, 8, 16, 128, 208, 255, 248, 224, 112, 16, 9,
++        2, 48, 128, 192, 255, 242, 224, 160, 64, 12, 6, 48, 80, 128, 160, 192, 209, 224, 242, 224, 208, 192, 160, 128,
++        80, 32, 15, 15, 5, 48, 96, 128, 160, 192, 208, 225, 245, 224, 208, 160, 16, 3, 15, 1, 16, 96, 176, 224,
++        255, 240, 16, 3, 15, 48, 160, 255, 244, 16, 3, 13, 48, 176, 255, 246, 16, 3, 11, 16, 144, 255, 248, 16,
++        3, 10, 48, 208, 255, 249, 16, 3, 9, 80, 255, 251, 16, 3, 8, 80, 255, 252, 16, 3, 7, 64, 255, 253,
++        16, 3, 6, 32, 224, 255, 242, 208, 192, 178, 192, 208, 224, 242, 16, 3, 6, 192, 254, 192, 128, 64, 32, 8,
++        16, 64, 128, 16, 3, 5, 128, 252, 224, 128, 32, 15, 4, 4, 32, 252, 160, 16, 15, 6, 4, 160, 251, 96,
++        15, 8, 3, 32, 251, 80, 15, 9, 3, 144, 250, 112, 15, 10, 2, 16, 224, 249, 192, 15, 11, 2, 96, 250,
++        48, 15, 11, 2, 176, 249, 176, 15, 12, 1, 16, 250, 80, 15, 12, 1, 80, 250, 16, 15, 12, 1, 144, 249,
++        176, 15, 13, 1, 192, 249, 112, 5, 32, 112, 160, 192, 224, 241, 224, 208, 176, 128, 80, 16, 10, 1, 250, 64,
++        3, 64, 192, 251, 224, 144, 32, 8, 0, 48, 250, 16, 1, 16, 160, 255, 240, 144, 16, 6, 0, 80, 249, 224,
++        1, 32, 208, 255, 242, 208, 48, 5, 0, 112, 249, 192, 0, 32, 224, 255, 244, 224, 48, 4, 0, 144, 249, 176,
++        16, 208, 255, 246, 224, 32, 3, 0, 160, 249, 160, 144, 255, 248, 208, 3, 0, 192, 255, 255, 245, 128, 2, 0,
++        208, 255, 255, 246, 32, 1, 0, 224, 255, 241, 224, 192, 177, 208, 255, 128, 1, 0, 224, 255, 176, 64, 4, 16,
++        96, 224, 252, 224, 1, 0, 254, 224, 80, 8, 16, 192, 252, 64, 0, 0, 253, 224, 32, 10, 16, 208, 251, 128,
++        0, 16, 253, 64, 12, 64, 251, 176, 0, 0, 252, 144, 14, 192, 250, 224, 0, 0, 252, 32, 14, 112, 251, 16,
++        0, 224, 250, 192, 15, 64, 251, 48, 0, 208, 250, 144, 15, 32, 251, 48, 0, 192, 250, 144, 15, 16, 251, 64,
++        0, 160, 250, 160, 15, 0, 251, 64, 0, 128, 250, 176, 15, 16, 251, 48, 0, 80, 250, 208, 15, 32, 251, 48,
++        0, 32, 251, 32, 14, 48, 251, 16, 1, 208, 250, 112, 14, 96, 250, 224, 0, 1, 144, 250, 192, 14, 160, 250,
++        192, 0, 1, 80, 251, 64, 12, 16, 251, 144, 0, 2, 224, 250, 208, 16, 11, 128, 251, 64, 0, 2, 128, 251,
++        160, 10, 64, 251, 224, 16, 0, 2, 32, 252, 160, 16, 7, 80, 224, 251, 144, 1, 3, 128, 252, 208, 80, 4,
++        48, 160, 253, 48, 1, 3, 16, 208, 254, 192, 176, 192, 224, 254, 160, 2, 4, 64, 255, 255, 240, 224, 32, 2,
++        5, 128, 255, 255, 96, 3, 6, 176, 255, 253, 144, 4, 7, 160, 255, 251, 160, 5, 8, 144, 255, 249, 144, 6,
++        9, 80, 224, 255, 245, 224, 80, 7, 10, 16, 128, 224, 255, 242, 144, 16, 8, 12, 16, 112, 192, 253, 208, 128,
++        32, 10, 15, 32, 96, 144, 176, 208, 224, 241, 224, 208, 176, 144, 96, 48, 13, 176, 255, 255, 249, 64, 176, 255,
++        255, 249, 64, 176, 255, 255, 249, 64, 176, 255, 255, 249, 64, 176, 255, 255, 249, 64, 176, 255, 255, 249, 64, 176,
++        255, 255, 249, 64, 176, 255, 255, 249, 64, 176, 255, 255, 249, 32, 176, 255, 255, 248, 176, 0, 176, 255, 255, 248,
++        64, 0, 15, 12, 96, 250, 208, 1, 15, 12, 208, 250, 96, 1, 15, 11, 80, 250, 224, 16, 1, 15, 11, 192,
++        250, 128, 2, 15, 10, 48, 251, 32, 2, 15, 10, 160, 250, 160, 3, 15, 9, 32, 251, 48, 3, 15, 9, 144,
++        250, 192, 4, 15, 8, 16, 251, 80, 4, 15, 8, 128, 250, 208, 5, 15, 7, 16, 224, 250, 112, 5, 15, 7,
++        112, 250, 224, 16, 5, 15, 7, 208, 250, 144, 6, 15, 6, 80, 251, 32, 6, 15, 6, 192, 250, 176, 7, 15,
++        5, 64, 251, 64, 7, 15, 5, 176, 250, 208, 8, 15, 4, 48, 251, 96, 8, 15, 4, 160, 250, 224, 16, 8,
++        15, 3, 32, 251, 128, 9, 15, 3, 144, 251, 32, 9, 15, 2, 16, 224, 250, 160, 10, 15, 2, 112, 251, 48,
++        10, 15, 1, 16, 224, 250, 192, 11, 15, 1, 96, 251, 80, 11, 15, 1, 208, 250, 208, 12, 15, 0, 80, 251,
++        112, 12, 15, 0, 192, 250, 224, 16, 12, 15, 64, 251, 144, 13, 15, 176, 251, 32, 13, 14, 48, 251, 176, 14,
++        14, 160, 251, 64, 14, 13, 32, 251, 192, 15, 13, 128, 251, 96, 15, 12, 16, 224, 250, 224, 15, 0, 12, 112,
++        251, 128, 15, 0, 12, 224, 251, 16, 15, 0, 11, 96, 251, 160, 15, 1, 11, 208, 251, 48, 15, 1, 10, 80,
++        251, 176, 15, 2, 10, 192, 251, 80, 15, 2, 9, 48, 251, 208, 15, 3, 9, 160, 251, 112, 15, 3, 8, 32,
++        251, 224, 16, 15, 3, 8, 144, 251, 128, 15, 4, 7, 16, 252, 32, 15, 4, 7, 128, 251, 160, 15, 5, 6,
++        16, 224, 251, 64, 15, 5, 6, 112, 251, 192, 15, 6, 13, 16, 64, 112, 160, 192, 208, 224, 241, 224, 208, 192,
++        160, 112, 64, 16, 12, 11, 80, 160, 224, 254, 176, 96, 16, 9, 8, 16, 112, 224, 255, 243, 224, 128, 16, 7,
++        7, 64, 208, 255, 247, 224, 80, 6, 6, 128, 255, 251, 128, 5, 5, 144, 255, 253, 160, 4, 4, 128, 255, 255,
++        128, 3, 3, 64, 255, 255, 241, 64, 2, 3, 208, 255, 255, 241, 192, 2, 2, 64, 255, 192, 177, 192, 255, 64,
++        1, 2, 160, 252, 192, 80, 4, 16, 80, 208, 252, 144, 1, 2, 208, 251, 128, 9, 144, 251, 208, 1, 1, 16,
++        251, 160, 11, 176, 251, 1, 1, 32, 251, 32, 11, 48, 251, 16, 0, 1, 48, 250, 208, 13, 208, 250, 32, 0,
++        1, 32, 250, 176, 13, 192, 250, 32, 0, 1, 16, 250, 192, 13, 192, 250, 1, 2, 224, 249, 224, 13, 224, 249,
++        208, 1, 2, 176, 250, 64, 11, 64, 250, 160, 1, 2, 112, 250, 192, 11, 192, 250, 96, 1, 2, 32, 251, 160,
++        9, 144, 250, 224, 16, 1, 3, 160, 251, 176, 32, 5, 16, 160, 251, 112, 2, 3, 32, 224, 251, 224, 80, 3,
++        64, 208, 251, 192, 3, 4, 96, 253, 176, 49, 176, 252, 224, 32, 3, 5, 144, 255, 252, 224, 48, 4, 6, 160,
++        255, 250, 224, 48, 5, 7, 160, 255, 248, 192, 32, 6, 8, 128, 255, 246, 128, 8, 9, 80, 224, 255, 242, 176,
++        48, 9, 10, 16, 208, 255, 240, 192, 16, 10, 9, 64, 192, 255, 242, 224, 112, 9, 7, 16, 144, 255, 246, 208,
++        48, 7, 6, 48, 208, 255, 249, 112, 6, 5, 80, 255, 252, 176, 16, 4, 4, 96, 254, 224, 254, 208, 32, 3,
++        3, 96, 253, 192, 80, 0, 96, 224, 253, 208, 16, 2, 2, 48, 252, 224, 112, 3, 16, 160, 253, 192, 2, 1,
++        16, 208, 251, 192, 32, 6, 64, 208, 252, 128, 1, 1, 112, 251, 176, 16, 8, 16, 160, 252, 48, 0, 1, 208,
++        250, 176, 12, 128, 251, 176, 0, 0, 64, 250, 224, 16, 13, 144, 251, 32, 0, 128, 250, 112, 15, 176, 250, 112,
++        0, 176, 250, 16, 15, 64, 250, 176, 0, 224, 249, 208, 15, 1, 224, 249, 208, 0, 250, 176, 15, 1, 192, 250,
++        16, 250, 176, 15, 1, 192, 250, 16, 250, 208, 15, 1, 208, 249, 224, 0, 251, 48, 15, 48, 250, 208, 0, 208,
++        250, 160, 15, 160, 250, 176, 0, 160, 251, 80, 13, 80, 251, 128, 0, 112, 252, 96, 11, 112, 252, 64, 0, 32,
++        253, 192, 96, 16, 5, 32, 96, 192, 252, 208, 0, 1, 176, 255, 208, 192, 177, 192, 224, 255, 96, 0, 1, 48,
++        255, 255, 244, 192, 1, 2, 144, 255, 255, 242, 224, 48, 1, 3, 192, 255, 255, 241, 80, 2, 3, 16, 192, 255,
++        255, 96, 3, 4, 16, 176, 255, 252, 224, 64, 4, 6, 112, 224, 255, 249, 160, 16, 5, 7, 16, 144, 224, 255,
++        245, 176, 48, 7, 9, 16, 96, 176, 255, 240, 208, 128, 32, 9, 12, 16, 64, 112, 144, 176, 208, 225, 241, 225,
++        192, 160, 128, 80, 32, 12, 13, 48, 96, 144, 176, 208, 224, 241, 224, 208, 176, 128, 96, 32, 14, 10, 32, 128,
++        208, 253, 192, 96, 16, 11, 8, 16, 144, 255, 242, 224, 112, 16, 9, 7, 80, 224, 255, 245, 208, 64, 8, 6,
++        144, 255, 249, 128, 7, 5, 160, 255, 251, 144, 6, 4, 144, 255, 253, 160, 5, 3, 96, 255, 255, 112, 4, 2,
++        32, 255, 255, 241, 64, 3, 2, 176, 254, 224, 192, 176, 192, 224, 253, 208, 3, 1, 48, 253, 160, 48, 4, 80,
++        192, 252, 112, 2, 1, 160, 251, 224, 64, 8, 144, 251, 224, 16, 1, 0, 16, 252, 48, 10, 160, 251, 112, 1,
++        0, 80, 251, 112, 11, 16, 208, 250, 208, 1, 0, 144, 250, 224, 16, 12, 64, 251, 64, 0, 0, 192, 250, 144,
++        14, 192, 250, 144, 0, 0, 251, 96, 14, 112, 250, 208, 0, 32, 251, 48, 14, 32, 251, 16, 48, 251, 16, 15,
++        224, 250, 80, 64, 251, 15, 0, 176, 250, 112, 64, 251, 15, 0, 160, 250, 144, 64, 251, 15, 0, 144, 250, 176,
++        64, 251, 16, 15, 160, 250, 208, 48, 251, 64, 15, 192, 250, 224, 32, 251, 112, 14, 32, 251, 224, 0, 224, 250,
++        192, 14, 160, 252, 0, 192, 251, 64, 12, 80, 253, 0, 144, 251, 192, 16, 10, 48, 224, 253, 0, 80, 252, 176,
++        16, 8, 96, 254, 224, 0, 16, 224, 252, 208, 96, 16, 4, 64, 176, 255, 224, 1, 144, 255, 208, 177, 192, 224,
++        255, 241, 208, 1, 32, 255, 255, 246, 208, 2, 144, 255, 255, 245, 176, 2, 16, 208, 255, 248, 144, 176, 249, 160,
++        3, 48, 224, 255, 246, 192, 16, 192, 249, 128, 4, 64, 224, 255, 244, 224, 32, 0, 208, 249, 96, 5, 48, 208,
++        255, 242, 208, 32, 1, 224, 249, 64, 6, 16, 160, 255, 240, 176, 16, 1, 32, 250, 32, 8, 48, 160, 252, 208,
++        80, 3, 64, 249, 224, 0, 10, 16, 80, 144, 192, 208, 224, 240, 225, 208, 160, 112, 48, 5, 128, 249, 192, 0,
++        15, 13, 176, 249, 128, 0, 15, 12, 16, 250, 64, 0, 15, 12, 96, 249, 224, 16, 0, 15, 12, 192, 249, 160,
++        1, 15, 11, 64, 250, 80, 1, 15, 11, 192, 249, 224, 16, 1, 15, 10, 128, 250, 144, 2, 15, 9, 112, 251,
++        32, 2, 15, 8, 112, 251, 160, 3, 15, 6, 32, 176, 251, 224, 32, 3, 15, 4, 32, 144, 253, 112, 4, 3,
++        16, 112, 64, 32, 8, 32, 64, 128, 192, 254, 192, 5, 3, 32, 242, 224, 208, 179, 192, 208, 255, 242, 224, 32,
++        5, 3, 32, 255, 253, 64, 6, 3, 32, 255, 252, 80, 7, 3, 32, 255, 250, 224, 64, 8, 3, 32, 255, 249,
++        208, 48, 9, 3, 32, 255, 248, 144, 16, 10, 3, 32, 255, 246, 176, 48, 12, 3, 32, 255, 244, 160, 48, 14,
++        3, 32, 255, 240, 224, 176, 96, 16, 15, 0, 3, 16, 160, 208, 224, 245, 225, 208, 192, 160, 128, 96, 48, 15,
++        4, 2, 16, 96, 176, 208, 240, 224, 208, 144, 48, 2, 1, 64, 208, 247, 160, 16, 0, 0, 48, 224, 249, 176,
++        0, 0, 192, 251, 96, 32, 252, 176, 80, 252, 224, 96, 253, 112, 253, 80, 252, 224, 32, 252, 176, 0, 192, 251,
++        80, 0, 48, 224, 249, 176, 0, 1, 48, 208, 247, 160, 16, 0, 3, 96, 160, 208, 240, 224, 208, 144, 48, 2,
++    ],
++};
++
++pub use S as L;
++pub static S: Font = Font {
++    ascent: 28,
++    descent: 8,
++    cap: 18,
++    rle: false,
++    glyphs: &[
++        Glyph { c: ' ', adv: 7, x: 0, y: 0, w: 0, h: 0, off: 0 },
++        Glyph { c: '/', adv: 10, x: 0, y: -18, w: 10, h: 18, off: 0 },
++        Glyph { c: 'A', adv: 17, x: 0, y: -18, w: 17, h: 18, off: 90 },
++        Glyph { c: 'D', adv: 19, x: 2, y: -18, w: 16, h: 18, off: 243 },
++        Glyph { c: 'F', adv: 14, x: 2, y: -18, w: 11, h: 18, off: 387 },
++        Glyph { c: 'G', adv: 19, x: 1, y: -18, w: 16, h: 18, off: 486 },
++        Glyph { c: 'H', adv: 19, x: 2, y: -18, w: 15, h: 18, off: 630 },
++        Glyph { c: 'L', adv: 14, x: 2, y: -18, w: 12, h: 18, off: 765 },
++        Glyph { c: 'M', adv: 24, x: 2, y: -18, w: 20, h: 18, off: 873 },
++        Glyph { c: 'N', adv: 20, x: 2, y: -18, w: 16, h: 18, off: 1053 },
++        Glyph { c: 'O', adv: 20, x: 1, y: -18, w: 18, h: 18, off: 1197 },
++        Glyph { c: 'P', adv: 16, x: 2, y: -18, w: 13, h: 18, off: 1359 },
++        Glyph { c: 'S', adv: 14, x: 1, y: -18, w: 13, h: 18, off: 1476 },
++        Glyph { c: 'T', adv: 15, x: 0, y: -18, w: 15, h: 18, off: 1593 },
++        Glyph { c: 'W', adv: 24, x: 0, y: -18, w: 25, h: 18, off: 1728 },
++        Glyph { c: 'a', adv: 15, x: 1, y: -14, w: 12, h: 14, off: 1953 },
++        Glyph { c: 'b', adv: 16, x: 2, y: -19, w: 13, h: 19, off: 2037 },
++        Glyph { c: 'c', adv: 13, x: 1, y: -14, w: 11, h: 14, off: 2161 },
++        Glyph { c: 'd', adv: 16, x: 1, y: -19, w: 13, h: 19, off: 2238 },
++        Glyph { c: 'e', adv: 15, x: 1, y: -14, w: 13, h: 14, off: 2362 },
++        Glyph { c: 'f', adv: 9, x: 0, y: -19, w: 11, h: 19, off: 2453 },
++        Glyph { c: 'g', adv: 16, x: 1, y: -14, w: 13, h: 20, off: 2558 },
++        Glyph { c: 'h', adv: 16, x: 2, y: -19, w: 13, h: 19, off: 2688 },
++        Glyph { c: 'i', adv: 7, x: 2, y: -19, w: 4, h: 19, off: 2812 },
++        Glyph { c: 'k', adv: 15, x: 2, y: -19, w: 13, h: 19, off: 2850 },
++        Glyph { c: 'l', adv: 7, x: 2, y: -19, w: 3, h: 19, off: 2974 },
++        Glyph { c: 'm', adv: 25, x: 2, y: -14, w: 21, h: 14, off: 3003 },
++        Glyph { c: 'n', adv: 16, x: 2, y: -14, w: 13, h: 14, off: 3150 },
++        Glyph { c: 'o', adv: 16, x: 1, y: -14, w: 14, h: 14, off: 3241 },
++        Glyph { c: 'p', adv: 16, x: 2, y: -14, w: 13, h: 20, off: 3339 },
++        Glyph { c: 'r', adv: 11, x: 2, y: -14, w: 9, h: 14, off: 3469 },
++        Glyph { c: 's', adv: 13, x: 1, y: -14, w: 11, h: 14, off: 3532 },
++        Glyph { c: 't', adv: 10, x: 0, y: -17, w: 10, h: 17, off: 3609 },
++        Glyph { c: 'u', adv: 16, x: 2, y: -14, w: 13, h: 14, off: 3694 },
++        Glyph { c: 'v', adv: 14, x: 0, y: -14, w: 14, h: 14, off: 3785 },
++        Glyph { c: 'w', adv: 21, x: 0, y: -14, w: 21, h: 14, off: 3883 },
++    ],
++    bits: &[
++        0,0,0,31,249,0,0,0,111,243,0,0,0,207,192,0,0,3,255,112,0,0,9,255,16,0,0,14,250,0,0,0,
++        95,244,0,0,0,191,208,0,0,2,255,128,0,0,8,255,32,0,0,13,251,0,0,0,79,245,0,0,0,175,225,0,
++        0,1,255,144,0,0,6,255,48,0,0,12,252,0,0,0,63,247,0,0,0,159,241,0,0,0,0,0,0,47,255,32,
++        0,0,0,0,0,8,255,248,0,0,0,0,0,0,239,239,224,0,0,0,0,0,95,247,255,80,0,0,0,0,11,254,
++        30,251,0,0,0,0,2,255,160,159,242,0,0,0,0,143,244,4,255,112,0,0,0,13,254,0,13,253,0,0,0,4,
++        255,128,0,143,244,0,0,0,175,242,0,2,255,160,0,0,31,254,102,102,110,255,16,0,7,255,255,255,255,255,247,0,
++        0,223,255,255,255,255,255,208,0,79,251,0,0,0,12,255,64,10,255,80,0,0,0,95,249,1,239,224,0,0,0,0,
++        239,225,111,248,0,0,0,0,8,255,108,255,32,0,0,0,0,47,252,159,255,255,253,200,48,0,0,159,255,255,255,255,
++        252,32,0,159,246,51,53,141,255,227,0,159,244,0,0,0,159,253,16,159,244,0,0,0,10,255,144,159,244,0,0,0,
++        2,255,224,159,244,0,0,0,0,207,244,159,244,0,0,0,0,159,246,159,244,0,0,0,0,143,247,159,244,0,0,0,
++        0,143,246,159,244,0,0,0,0,159,245,159,244,0,0,0,0,207,242,159,244,0,0,0,3,255,208,159,244,0,0,0,
++        11,255,112,159,244,0,0,1,175,253,16,159,246,51,53,158,255,210,0,159,255,255,255,255,250,16,0,159,255,255,237,183,
++        32,0,0,143,255,255,255,255,232,255,255,255,255,254,143,246,51,51,51,40,255,64,0,0,0,143,244,0,0,0,8,255,
++        64,0,0,0,143,244,0,0,0,8,255,64,0,0,0,143,255,255,255,255,104,255,255,255,255,246,143,246,51,51,51,24,
++        255,64,0,0,0,143,244,0,0,0,8,255,64,0,0,0,143,244,0,0,0,8,255,64,0,0,0,143,244,0,0,0,
++        8,255,64,0,0,0,0,0,2,123,223,254,201,81,0,1,159,255,255,255,255,248,0,29,255,233,83,52,123,225,0,207,
++        252,32,0,0,0,16,6,255,193,0,0,0,0,0,13,255,64,0,0,0,0,0,47,253,0,0,0,0,0,0,95,249,
++        0,0,0,0,0,0,111,248,0,0,12,255,255,254,111,248,0,0,12,255,255,254,95,249,0,0,2,51,61,254,63,252,
++        0,0,0,0,13,254,14,255,32,0,0,0,13,254,8,255,160,0,0,0,13,254,1,239,249,0,0,0,13,254,0,78,
++        255,216,83,52,126,254,0,3,223,255,255,255,255,254,0,0,5,173,239,254,202,99,143,244,0,0,0,0,223,232,255,64,
++        0,0,0,13,254,143,244,0,0,0,0,223,232,255,64,0,0,0,13,254,143,244,0,0,0,0,223,232,255,64,0,0,
++        0,13,254,143,244,0,0,0,0,223,232,255,99,51,51,51,61,254,143,255,255,255,255,255,255,232,255,255,255,255,255,255,
++        254,143,244,0,0,0,0,223,232,255,64,0,0,0,13,254,143,244,0,0,0,0,223,232,255,64,0,0,0,13,254,143,
++        244,0,0,0,0,223,232,255,64,0,0,0,13,254,143,244,0,0,0,0,223,232,255,64,0,0,0,13,254,159,244,0,
++        0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,
++        0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,
++        244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,244,0,0,0,0,159,248,102,102,102,97,159,255,255,
++        255,255,243,159,255,255,255,255,243,143,255,160,0,0,0,0,12,255,246,143,255,225,0,0,0,0,63,255,246,143,222,246,
++        0,0,0,0,143,255,246,143,217,251,0,0,0,0,239,175,246,143,228,255,32,0,0,5,255,95,246,143,240,223,112,0,
++        0,10,251,79,246,143,240,143,208,0,0,31,245,95,246,143,240,63,243,0,0,127,224,95,246,143,240,12,249,0,0,223,
++        144,95,246,143,240,7,254,0,3,255,48,95,246,143,240,2,255,80,9,252,0,95,246,143,240,0,191,176,14,247,0,95,
++        246,143,240,0,111,241,95,241,0,95,246,143,240,0,31,247,191,160,0,95,246,143,240,0,10,253,255,64,0,95,246,143,
++        240,0,5,255,254,0,0,95,246,143,240,0,0,239,248,0,0,95,246,143,240,0,0,159,242,0,0,95,246,143,255,48,
++        0,0,0,13,251,143,255,192,0,0,0,13,251,143,255,246,0,0,0,13,251,143,238,254,16,0,0,13,251,143,215,255,
++        160,0,0,13,251,143,224,207,244,0,0,13,251,143,224,63,253,16,0,13,251,143,240,8,255,128,0,13,251,143,240,0,
++        223,243,0,13,251,143,240,0,63,252,0,13,251,143,240,0,9,255,96,13,251,143,240,0,1,223,226,13,251,143,240,0,
++        0,79,250,12,251,143,240,0,0,9,255,92,251,143,240,0,0,1,239,220,251,143,240,0,0,0,95,255,251,143,240,0,
++        0,0,10,255,251,143,240,0,0,0,1,239,251,0,0,6,173,239,236,130,0,0,0,3,223,255,255,255,255,112,0,0,
++        95,255,182,51,72,239,249,0,1,239,246,0,0,0,45,255,96,9,255,144,0,0,0,3,255,224,14,255,32,0,0,0,
++        0,191,244,63,252,0,0,0,0,0,111,249,95,249,0,0,0,0,0,79,251,111,248,0,0,0,0,0,63,252,111,248,
++        0,0,0,0,0,63,252,95,249,0,0,0,0,0,79,250,63,252,0,0,0,0,0,111,249,14,255,32,0,0,0,0,
++        191,244,9,255,144,0,0,0,3,255,224,1,239,246,0,0,0,45,255,80,0,95,255,182,51,72,239,249,0,0,3,223,
++        255,255,255,255,112,0,0,0,22,189,255,236,130,0,0,159,255,255,237,166,0,9,255,255,255,255,253,32,159,246,51,71,
++        223,252,9,255,64,0,1,223,245,159,244,0,0,6,255,137,255,64,0,0,95,248,159,244,0,0,7,255,121,255,64,0,
++        1,223,242,159,246,51,72,239,249,9,255,255,255,255,249,0,159,255,255,236,147,0,9,255,64,0,0,0,0,159,244,0,
++        0,0,0,9,255,64,0,0,0,0,159,244,0,0,0,0,9,255,64,0,0,0,0,159,244,0,0,0,0,9,255,64,
++        0,0,0,0,0,23,206,254,218,81,0,62,255,255,255,255,144,29,255,148,52,107,243,5,255,144,0,0,1,0,127,245,
++        0,0,0,0,6,255,128,0,0,0,0,47,255,96,0,0,0,0,143,255,215,16,0,0,0,127,255,254,146,0,0,0,
++        41,239,255,246,0,0,0,1,109,255,246,0,0,0,0,8,255,208,0,0,0,0,12,255,16,0,0,0,0,191,241,32,
++        0,0,0,46,253,11,217,100,52,125,255,96,191,255,255,255,255,112,3,139,222,254,200,32,0,175,255,255,255,255,255,255,
++        74,255,255,255,255,255,255,244,35,51,52,255,179,51,51,16,0,0,31,251,0,0,0,0,0,1,255,176,0,0,0,0,
++        0,31,251,0,0,0,0,0,1,255,176,0,0,0,0,0,31,251,0,0,0,0,0,1,255,176,0,0,0,0,0,31,
++        251,0,0,0,0,0,1,255,176,0,0,0,0,0,31,251,0,0,0,0,0,1,255,176,0,0,0,0,0,31,251,0,
++        0,0,0,0,1,255,176,0,0,0,0,0,31,251,0,0,0,0,0,1,255,176,0,0,0,0,0,31,251,0,0,0,
++        175,243,0,0,0,111,251,0,0,0,11,255,22,255,112,0,0,10,255,241,0,0,1,255,192,47,251,0,0,0,239,255,
++        80,0,0,79,248,0,223,224,0,0,79,253,249,0,0,8,255,64,9,255,64,0,8,254,159,224,0,0,207,241,0,95,
++        248,0,0,223,165,255,48,0,31,251,0,1,255,176,0,47,246,31,248,0,4,255,112,0,12,255,16,6,255,32,191,192,
++        0,143,243,0,0,143,244,0,191,208,7,255,32,12,254,0,0,4,255,128,14,248,0,47,246,1,255,160,0,0,14,252,
++        4,255,64,0,223,176,95,246,0,0,0,175,241,143,224,0,9,254,8,255,32,0,0,6,255,76,250,0,0,79,243,207,
++        208,0,0,0,47,247,255,96,0,0,239,127,248,0,0,0,0,223,207,241,0,0,10,252,255,64,0,0,0,9,255,252,
++        0,0,0,111,255,241,0,0,0,0,95,255,128,0,0,1,255,251,0,0,0,0,1,255,243,0,0,0,12,255,112,0,
++        0,0,39,190,254,199,16,2,255,255,255,255,193,0,170,100,53,207,247,0,0,0,0,31,251,0,0,0,0,14,252,0,
++        57,206,255,255,253,8,255,255,255,255,253,95,255,133,51,62,253,191,246,0,0,14,253,223,241,0,0,31,253,207,242,0,
++        0,159,253,143,252,83,91,254,253,29,255,255,255,135,253,1,157,254,181,4,253,223,208,0,0,0,0,13,253,0,0,0,
++        0,0,223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,0,0,13,253,6,206,236,113,0,223,202,255,255,
++        255,193,13,255,249,67,92,255,160,223,249,0,0,29,255,61,255,32,0,0,111,247,223,240,0,0,3,255,173,254,0,0,
++        0,47,251,223,224,0,0,2,255,189,255,0,0,0,63,249,223,243,0,0,7,255,125,255,144,0,1,223,242,223,255,164,
++        53,207,250,13,250,207,255,255,252,16,223,80,124,238,199,16,0,0,3,140,238,219,96,7,255,255,255,250,5,255,231,52,
++        106,64,239,242,0,0,0,79,249,0,0,0,7,255,80,0,0,0,159,244,0,0,0,9,255,64,0,0,0,127,245,0,
++        0,0,5,255,144,0,0,0,30,254,32,0,0,0,127,254,115,69,153,0,143,255,255,255,160,0,57,222,253,147,0,0,
++        0,0,0,207,240,0,0,0,0,12,255,0,0,0,0,0,207,240,0,0,0,0,12,255,0,0,0,0,0,191,240,0,
++        108,238,199,11,255,1,191,255,255,251,191,240,143,253,99,73,255,255,31,255,32,0,7,255,245,255,160,0,0,31,255,143,
++        246,0,0,0,207,249,255,64,0,0,11,255,159,244,0,0,0,175,248,255,80,0,0,11,255,95,248,0,0,0,239,241,
++        255,226,0,0,111,255,9,255,213,52,143,255,240,27,255,255,255,185,255,0,7,206,236,96,95,240,0,3,157,254,199,16,
++        0,7,255,255,255,252,16,5,255,197,52,159,251,0,223,193,0,0,159,244,79,246,0,0,3,255,119,255,255,255,255,255,
++        249,159,255,255,255,255,255,153,255,99,51,51,51,50,127,246,0,0,0,0,4,255,160,0,0,0,0,13,255,80,0,0,
++        1,0,79,255,148,51,106,224,0,110,255,255,255,254,0,0,40,206,254,200,64,0,0,75,223,235,48,0,127,255,255,241,
++        0,14,255,115,69,0,2,255,160,0,0,0,63,248,0,0,2,142,255,255,255,0,159,255,255,255,240,1,53,255,147,51,
++        0,0,63,248,0,0,0,3,255,128,0,0,0,63,248,0,0,0,3,255,128,0,0,0,63,248,0,0,0,3,255,128,
++        0,0,0,63,248,0,0,0,3,255,128,0,0,0,63,248,0,0,0,3,255,128,0,0,0,63,248,0,0,0,0,6,
++        206,236,112,95,240,11,255,255,255,200,255,8,255,214,52,159,255,241,239,226,0,0,127,255,95,249,0,0,0,239,248,255,
++        80,0,0,12,255,159,244,0,0,0,175,249,255,64,0,0,10,255,143,245,0,0,0,191,245,255,128,0,0,14,255,31,
++        254,16,0,5,255,240,143,253,83,72,255,255,1,191,255,255,251,191,240,0,124,238,199,11,255,0,0,0,0,0,207,224,
++        0,0,0,0,14,253,1,0,0,0,7,255,144,172,133,51,90,255,242,10,255,255,255,255,245,0,56,189,255,236,130,0,
++        223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,0,0,
++        13,253,5,190,253,146,0,223,201,255,255,255,244,13,255,251,83,91,255,192,223,250,0,0,13,255,45,255,64,0,0,159,
++        244,223,240,0,0,7,255,77,254,0,0,0,127,244,223,208,0,0,7,255,77,253,0,0,0,127,244,223,208,0,0,7,
++        255,77,253,0,0,0,127,244,223,208,0,0,7,255,77,253,0,0,0,127,244,223,208,0,0,7,255,64,158,160,255,241,
++        158,160,0,0,0,0,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,223,208,
++        223,208,223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,
++        0,0,13,253,0,0,10,255,128,223,208,0,9,255,144,13,253,0,8,255,160,0,223,208,7,255,176,0,13,253,5,255,
++        177,0,0,223,196,255,193,0,0,13,253,239,251,0,0,0,223,255,239,247,0,0,13,255,145,223,244,0,0,223,208,3,
++        255,225,0,13,253,0,7,255,176,0,223,208,0,11,255,112,13,253,0,0,30,255,64,223,208,0,0,79,254,16,223,221,
++        253,223,221,253,223,221,253,223,221,253,223,221,253,223,221,253,223,221,253,223,221,253,223,221,253,223,208,223,96,108,238,199,
++        0,24,223,236,96,13,249,175,255,255,251,45,255,255,255,144,223,255,148,55,239,254,248,67,143,255,61,255,144,0,6,255,
++        246,0,0,143,247,223,243,0,0,47,254,16,0,4,255,141,255,0,0,1,255,192,0,0,47,249,223,224,0,0,15,251,
++        0,0,2,255,157,253,0,0,0,255,176,0,0,47,249,223,208,0,0,15,251,0,0,2,255,157,253,0,0,0,255,176,
++        0,0,47,249,223,208,0,0,15,251,0,0,2,255,157,253,0,0,0,255,176,0,0,47,249,223,208,0,0,15,251,0,
++        0,2,255,157,253,0,0,0,255,176,0,0,47,249,223,96,91,239,218,48,13,249,175,255,255,255,64,223,255,181,53,191,
++        252,13,255,160,0,0,223,242,223,243,0,0,9,255,77,255,0,0,0,127,244,223,224,0,0,7,255,77,253,0,0,0,
++        127,244,223,208,0,0,7,255,77,253,0,0,0,127,244,223,208,0,0,7,255,77,253,0,0,0,127,244,223,208,0,0,
++        7,255,77,253,0,0,0,127,244,0,3,157,238,200,32,0,0,127,255,255,255,229,0,6,255,230,51,126,255,48,30,255,
++        32,0,4,255,192,95,249,0,0,0,191,243,143,246,0,0,0,127,246,159,244,0,0,0,111,247,159,244,0,0,0,111,
++        247,127,246,0,0,0,143,246,79,250,0,0,0,207,243,13,255,32,0,4,255,192,4,255,230,51,126,255,64,0,110,255,
++        255,255,245,0,0,2,141,238,216,32,0,223,112,108,239,199,16,13,250,175,255,255,252,16,223,255,164,53,207,251,13,255,
++        144,0,1,239,243,223,243,0,0,7,255,125,255,0,0,0,79,250,223,224,0,0,2,255,189,254,0,0,0,47,251,223,
++        240,0,0,4,255,157,255,48,0,0,143,247,223,250,0,0,30,255,45,255,250,67,92,255,160,223,203,255,255,255,193,13,
++        253,6,206,236,112,0,223,208,0,0,0,0,13,253,0,0,0,0,0,223,208,0,0,0,0,13,253,0,0,0,0,0,
++        223,208,0,0,0,0,13,253,0,0,0,0,0,223,96,59,239,157,248,95,255,247,223,223,231,52,45,255,209,0,0,223,
++        245,0,0,13,255,0,0,0,223,224,0,0,13,253,0,0,0,223,208,0,0,13,253,0,0,0,223,208,0,0,13,253,
++        0,0,0,223,208,0,0,13,253,0,0,0,0,107,223,236,147,1,207,255,255,255,225,143,250,67,71,201,10,255,0,0,
++        0,0,159,246,0,0,0,3,239,252,81,0,0,3,207,255,233,32,0,0,74,255,254,96,0,0,1,143,255,32,0,0,
++        0,95,246,16,0,0,4,255,107,199,67,54,223,243,191,255,255,255,247,3,140,239,253,164,0,0,10,243,0,0,0,31,
++        243,0,0,0,111,243,0,0,41,255,255,255,243,143,255,255,255,243,19,175,245,51,48,0,159,243,0,0,0,159,243,0,
++        0,0,159,243,0,0,0,159,243,0,0,0,159,243,0,0,0,159,243,0,0,0,159,243,0,0,0,143,245,0,0,0,
++        95,253,83,82,0,12,255,255,245,0,1,157,254,179,255,192,0,0,9,255,63,252,0,0,0,159,243,255,192,0,0,9,
++        255,63,252,0,0,0,159,243,255,192,0,0,9,255,63,252,0,0,0,159,243,255,192,0,0,9,255,63,252,0,0,0,
++        159,243,255,192,0,0,11,255,63,253,0,0,0,239,243,223,243,0,0,127,255,57,255,231,69,159,255,243,29,255,255,255,
++        214,255,48,24,223,236,129,47,243,207,242,0,0,0,111,248,127,247,0,0,0,191,242,31,252,0,0,2,255,176,10,255,
++        32,0,7,255,80,4,255,112,0,12,254,16,0,239,208,0,47,249,0,0,143,243,0,143,243,0,0,47,248,0,223,192,
++        0,0,12,253,3,255,112,0,0,6,255,56,255,16,0,0,1,255,141,250,0,0,0,0,175,223,244,0,0,0,0,79,
++        255,224,0,0,0,0,13,255,128,0,0,159,243,0,0,47,255,32,0,3,255,133,255,112,0,7,255,247,0,0,127,244,
++        31,251,0,0,191,239,176,0,11,254,0,191,224,0,31,248,255,16,1,255,176,7,255,64,5,254,31,245,0,79,247,0,
++        63,247,0,159,176,207,144,8,255,32,0,239,176,14,247,8,253,0,207,208,0,10,255,3,255,48,79,243,31,249,0,0,
++        111,243,127,208,0,239,116,255,80,0,1,255,123,249,0,10,250,143,241,0,0,12,250,239,64,0,111,235,251,0,0,0,
++        143,239,224,0,1,255,239,112,0,0,4,255,250,0,0,12,255,243,0,0,0,14,255,96,0,0,143,254,0,0,
++    ],
++};

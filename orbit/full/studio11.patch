@@ -6,8 +6,8 @@
          // type in a per-chip build, see `splits` below). Defaults are local/dev only.
 -        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
 -        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
-+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 18
-+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.1"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 19
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.2"
  
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          vectorDrawables { useSupportLibrary = true }
@@ -16,7 +16,7 @@
                  ?.identifier ?: return@forEach
              val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
 -            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
-+            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 18
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 19
              output.versionCode.set(base + digit)
          }
      }
@@ -249,8 +249,8 @@
          minSdk = 31
 -        buildConfigField("int", "VERSION_CODE", "16")
 -        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
-+        buildConfigField("int", "VERSION_CODE", "18")
-+        buildConfigField("String", "VERSION_NAME", "\"0.11.1\"")
++        buildConfigField("int", "VERSION_CODE", "19")
++        buildConfigField("String", "VERSION_NAME", "\"0.11.2\"")
      }
      buildFeatures { compose=true; buildConfig=true }
      compileOptions {
@@ -315,7 +315,7 @@
 +            try{
 +                val data=withContext(Dispatchers.Default){map.pack(c.assets.open("local-template.bin").use{it.readBytes()})}
 +                AppUpdates.installLocal(c,model,data)
-+                status=AppUpdates.error?.message?:"Sent. Open Orbit Local on the watch."
++                status=AppUpdates.error?.message?:"Sent. Open Orbit Local and tap Start GPS. Tap the driving status to stop."
 +            }catch(e:CancellationException){throw e}
 +            catch(_:Exception){status="Transfer failed. Check the watch and retry."}
 +            finally{busy=false;sending=false}
@@ -362,7 +362,7 @@
 +                        roads=map;status="";return@launch
 +                    }
 +                    val q=URLEncoder.encode(map.query(),"UTF-8")
-+                    val (code,bytes)=fetch("https://overpass-api.de/api/interpreter?data="+q,35000,6000000,headers=listOf("User-Agent" to "OrbitStudio/0.11.1 (github.com/CHAOTIC-RAY/orbitfmc-companion)"))
++                    val (code,bytes)=fetch("https://overpass-api.de/api/interpreter?data="+q,35000,6000000,headers=listOf("User-Agent" to "OrbitStudio/0.11.2 (github.com/CHAOTIC-RAY/orbitfmc-companion)"))
 +                    if(code!=200) {status="Map service unavailable ($code). Retry later.";return@launch}
 +                    if(bytes.size>6000000){status="Too much data. Try a smaller area.";return@launch}
 +                    withContext(Dispatchers.Default){map.read(JSONObject(String(bytes,Charsets.UTF_8)))}

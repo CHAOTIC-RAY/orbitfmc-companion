@@ -1,4 +1,8 @@
-# Studio 0.11.1 (18) · Orbit 07
+# Studio 0.11.2 (19) · Orbit 07
+
+## Offline driving display
+
+Atlas 2 and Local 2 use the Vela watch app's street shading, line drawing, car, Noto Sans digits and speed layout. Atlas retains the Maldives data with a packed 4-byte header per line. Local keeps optional direction markers. Tap Start GPS, turn the crown to zoom and tap the status line above Hold to stop. Re-send an existing area once from this Studio version to get the new display. Phone-guided navigation continues to use VelaNav 8.
 
 ## Selected offline roads
 
@@ -39,10 +43,10 @@ work=../ride-work/orbitride
 git -C "$work" apply --check "$PWD/orbit/full/studio11.patch"
 git -C "$work" apply "$PWD/orbit/full/studio11.patch"
 cp orbit/full/atlas/local-template.bin "$work/studio/src/main/assets/"
-cp orbit/apps/Orbit-{Atlas-1.wp2app,Music-8.wp2app,VelaNav-8.wp2app,apps.txt} "$work/studio/src/main/assets/"
+cp orbit/apps/Orbit-{Atlas-2.wp2app,Music-8.wp2app,VelaNav-8.wp2app,apps.txt} "$work/studio/src/main/assets/"
 (cd "$work" && bash gradlew :app:assembleRelease)
 ```
 
-The checked-in catalog binds exact package hashes to the existing Studio verification key. To reproduce the watch builds, extract orbit/Watch-0.10.0-source.zip into a new directory, apply watch8.patch from there with git apply and use the toolchain in its README. Copy orbit/full/atlas/mv9.dat to Atlas/mv9.dat and VelaNav/icon.png to both Atlas/icon.png and Local/icon.png. Run python3 build.py orbit-player vela-nav orbit-atlas orbit-local. Local.wp2app supplies the empty local-template.bin. Use the supplied signed packages unless you have configured your own signing pipeline.
+The checked-in catalog binds exact package hashes to the existing Studio verification key. To reproduce the watch builds, extract orbit/Watch-0.10.0-source.zip into a new directory, apply watch8.patch from there with git apply and use the toolchain in its README. Run python3 orbit/full/atlas/pack.py orbit/full/atlas/mv9.dat /path/to/Atlas/roads.dat from the repository root. Copy VelaNav/icon.png to both Atlas/icon.png and Local/icon.png. Run python3 build.py orbit-player vela-nav orbit-atlas orbit-local. Local.wp2app supplies the empty local-template.bin. Use the supplied signed packages unless you have configured your own signing pipeline.
 
 Weather9.java and Free9.java are standalone JVM checks. Run with assertions enabled, the release classes, Kotlin stdlib, Android API 37 stubs and org.json. The former writes a sample payload for the stock weather parser. The latter emits a synthetic grid and speed using the watch protocol without any destination.
