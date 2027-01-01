@@ -1,0 +1,46 @@
+name: Publish Studio 21 ARM64
+on:
+  push:
+    branches: [release/studio-21-arm64]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'CHAOTIC-RAY/orbitfmc-companion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: CHAOTIC-RAY/orbitfmc-companion
+    steps:
+      - name: Verify signed ARM64 variant and attach it to Studio 0.13.0
+        run: |
+          set -euo pipefail
+          gh release download studio-0.13.0-21 -p Orbit-Studio-0.13.0-21.apk
+          gh api -H 'Accept: application/vnd.github.raw+json' repos/CHAOTIC-RAY/orbitfmc-companion/git/blobs/4b5126a1ec1b59f8211c1d7f4b890d63ccf397bc >orbit-21-arm.gz
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,gzip,hashlib
+          def checked(path,sha):
+              data=Path(path).read_bytes()
+              if hashlib.sha256(data).hexdigest()!=sha:raise ValueError(path)
+              return data
+          old=checked('Orbit-Studio-0.13.0-21.apk','4f7d196b75d33661148d1e4c0d0a1e5b31c185a9d4396de39b3cd8ff5a97c4e6')
+          patch=gzip.decompress(checked('orbit-21-arm.gz','cf8c819cef878614b40cce495fc42d7c9fd4a1d9d749b66be0c0ba5f54bd73e4'))
+          name='Orbit-Studio-0.13.0-21-arm64.apk'
+          i=0
+          with open(name,'wb') as f:
+              while i<len(patch):
+                  n,j,count=struct.unpack_from('<III',patch,i)
+                  i+=12
+                  f.write(patch[i:i+n])
+                  f.write(old[j:j+count])
+                  i+=n
+          checked(name,'1211a580c83fc68dc4d9063c1a37cddca00f4796afa633ce28ab4ad173c60fc9')
+          PY
+          apk=Orbit-Studio-0.13.0-21-arm64.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -print | sort -V | tail -n 1)
+          "$signer" verify --print-certs "$apk" > signer.txt
+          grep -F 'certificate SHA-256 digest: a95bcfbf77a3465a11a4800d474404fe5430041cb5b424889f68e3e53440bbe9' signer.txt
+          sha256sum "$apk" > "$apk.sha256"
+          gh release upload studio-0.13.0-21 "$apk" "$apk.sha256"
