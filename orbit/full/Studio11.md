@@ -52,3 +52,11 @@ cp orbit/apps/Orbit-{Music-8.wp2app,VelaNav-10.wp2app,apps.txt} "$work/studio/sr
 The checked-in catalog binds exact package hashes to the existing Studio verification key. To reproduce the watch builds, extract orbit/Watch-0.10.0-source.zip into a new directory, apply watch8.patch from there with git apply and use the toolchain in its README. Run python3 build.py orbit-player vela-nav. The former standalone map targets remain for historical builds. Use the supplied signed packages unless you have configured your own signing pipeline.
 
 Weather9.java and Free9.java are standalone JVM checks. Run with assertions enabled, the release classes, Kotlin stdlib, Android API 37 stubs and org.json. The former writes a sample payload for the stock weather parser. The latter emits a synthetic grid and speed using the watch protocol without any destination.
+
+## Publish integrated builds
+
+From the repository root, use `bash orbit/build_release.sh "$work"` for release builds. Configure signing in the prepared project, authenticate gh with release write access, and put aapt and apksigner on PATH. Commit the matching source and signed watch catalog first. Increment the version code and version name in both modules. The wrapper runs assembleRelease, checks the signing certificate, package, version and watch assets, and publishes on success. Regular development builds stay local.
+
+For builds signed outside GitHub, run `python3 orbit/release_studio.py stage dist/Orbit-Studio-VERSION-CODE.apk` and push orbit/studio/release.json alongside the matching orbit/apps files to main or orbit11-offline-areas. The release action verifies and publishes the staged build. Staging blobs are temporary, so publish promptly and restage if GitHub has collected them. The release keeps the full APK. No keystore belongs in the repository.
+
+Studio discovers the versioned APK in public, stable releases. The permanent user download is [Orbit-Studio.apk](https://github.com/CHAOTIC-RAY/orbitfmc-companion/releases/latest/download/Orbit-Studio.apk). Reusing a version code with different bytes fails the check.

@@ -1,8 +1,8 @@
 name: Orbit releases
 on:
   push:
-    branches: [main]
-    paths: ['android/**', 'orbit/apps/**', 'orbit/publish.py', '.github/workflows/android-release.yml']
+    branches: [main, orbit11-offline-areas]
+    paths: ['orbit/studio/release.json']
   workflow_dispatch:
 permissions:
   contents: write
@@ -10,11 +10,10 @@ concurrency:
   group: orbit-publish
   cancel-in-progress: false
 jobs:
-  release:
-    if: github.repository == 'CHAOTIC-RAY/orbitfmc-companion' && github.ref == 'refs/heads/main'
+  publish:
+    if: github.repository == 'CHAOTIC-RAY/orbitfmc-companion' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/orbit11-offline-areas')
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,33 +21,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-      - name: Find the last signed APK and check the bundled firmware
-        run: |
-          mkdir -p dist
-          python3 orbit/publish.py --prepare
-      - name: Build Studio if signing is configured
+          java-version: '21'
+      - name: Verify signed Studio package and publish the APK and watch apps
         env:
-          STORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          if [ -z "$STORE" ]; then
-            echo "::warning::No signing key. Carrying forward the last signed Studio APK."
-            exit 0
-          fi
-          umask 077
-          trap 'rm -f "$RUNNER_TEMP/orbit.jks" android/keystore.properties' EXIT
-          printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/orbit.jks"
-          printf 'file=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/orbit.jks" "$PASSWORD" "$ALIAS" "$KEYPASS" >android/keystore.properties
-          unset STORE PASSWORD KEYPASS ALIAS GH_TOKEN
-          export ORBIT_TEST_IMAGE="$PWD/android/app/src/main/assets/orbit-wp2.bin"
-          code=$(python3 orbit/publish.py --next)
-          (cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease -PversionCode="$code" -PversionName="0.7.$code")
-          cp android/app/build/outputs/apk/release/app-release.apk "dist/Orbit-Studio-0.7.$code-$code.apk"
-      - name: Publish verified APK and individual watch apps
-        run: |
-          export PATH="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\n' | sort -V | tail -1):$PATH"
-          python3 orbit/publish.py --publish
+          export PATH="$(find "$ANDROID_HOME/build-tools" -name apksigner -printf '%h\\n' | sort -V | tail -1):$PATH"
+          python3 orbit/release_studio.py publish
