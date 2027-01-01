@@ -48,7 +48,36 @@ def stage(apk):
             parts.append(sha)
     MANIFEST.write_text(json.dumps(dict(file=apk.name,size=apk.stat().st_size,sha256=digest(apk),parts=parts),indent=2)+'\n')
 
+def restoreDelta(base,target,m):
+    """Copy unchanged ZIP payloads verbatim, including alignment and signing data in the literal spans."""
+    import struct
+    require(0<m['size']<=400000000 and 0<len(m['parts'])<=65,'Invalid size')
+    require(digest(base)==m['baseSha'],'Incorrect base APK')
+    patch=bytearray()
+    for sha in m['parts']:
+        require(re.fullmatch('[0-9a-f]{40}',sha),'Invalid part ID')
+        chunk=subprocess.check_output(['gh','api','-H','Accept: application/vnd.github.raw+json',f'repos/{REPO}/git/blobs/{sha}'])
+        require(len(chunk)<=PART and hashlib.sha1(b'blob '+str(len(chunk)).encode()+bytes(1)+chunk).hexdigest()==sha,'Wrong part')
+        patch.extend(chunk)
+    old=base.read_bytes()
+    i=0
+    with target.open('wb') as f:
+        while i<len(patch):
+            n,j,count=struct.unpack_from('<III',patch,i)
+            i+=12
+            require(i+n<=len(patch) and j+count<=len(old) and f.tell()+n+count<=m['size'],'Invalid span')
+            f.write(patch[i:i+n])
+            f.write(old[j:j+count])
+            i+=n
+    require(target.stat().st_size==m['size'] and digest(target)==m['sha256'],'APK verification failed')
+    return target
+
 def restore(d,m):
+    if 'base' in m:
+        src=PAT.fullmatch(m['base'])
+        require(src and PAT.fullmatch(m['file']),'Invalid base')
+        gh('release','download',f'studio-{src[1]}-{src[2]}','-p',m['base'],'-D',str(d))
+        return restoreDelta(d/m['base'],d/m['file'],m)
     require(PAT.fullmatch(m['file']) and 0<m['size']<=400000000 and len(m['parts'])==(m['size']+PART-1)//PART,'Invalid manifest')
     apk=d/m['file']
     with apk.open('wb') as out:
@@ -78,6 +107,16 @@ def publish(d,apk=None):
             require(int(t.split('-')[-1])<int(match[2]),'Refusing to roll back the latest build')
     apk=apk or restore(d,m)
     files=verify(apk)
+    if 'arm' in m:
+        arm=d/(apk.stem+'-arm64.apk')
+        require(arm.name==m['arm']['file'],'Unexpected ARM filename')
+        restoreDelta(apk,arm,m['arm'])
+        check=d/'arm'
+        check.mkdir()
+        shutil.copyfile(arm,check/apk.name)
+        verify(check/apk.name)
+        require("native-code: 'arm64-v8a'" in run('aapt','dump','badging',arm),'Unexpected ABI')
+        files.append(arm)
     alias=d/ALIAS
     shutil.copyfile(apk,alias)
     files.append(alias)
@@ -85,7 +124,7 @@ def publish(d,apk=None):
     sums.write_text(''.join(digest(p)+'  '+p.name+'\n' for p in files))
     sha=os.environ.get('GITHUB_SHA') or run('git','rev-parse','HEAD')
     if not any(r['tagName']==tag and r['isDraft'] for r in releases):
-        gh('release','create',tag,'--draft','--target',sha,'--title','Orbit Studio '+match[1]+' and watch apps','--notes','Install either APK on Android. Both files are identical. Update watch apps in Studio. Firmware installation is separate.')
+        gh('release','create',tag,'--draft','--target',sha,'--title','Orbit Studio '+match[1]+' and watch apps','--notes','Install one APK over your current app. For ARM64 phones prefer the arm64 APK when available. Orbit-Studio.apk is the universal build. Update watch apps in Studio. Firmware installation is separate.')
     gh('release','upload',tag,*files,sums,'--clobber')
     remote={i['name']:i for i in json.loads(gh('release','view',tag,'--json','assets'))['assets']}
     for p in files+[sums]:

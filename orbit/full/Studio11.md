@@ -1,11 +1,11 @@
-# Studio 0.13.0 (21) · OrbitRide 10
+# Studio 0.13.1 (22) · OrbitRide 10
 
 ## One watch app
 
 Install Studio and update OrbitRide · Watch to v10 from Apps with the watch on its clock. Keep the watch services bridge connected. No firmware change is required for Orbit 07 with a loader supporting files, GPS and app memory.
 
-- For the country map, open **Ride → Ride ▾ → Watch & Bluetooth → Save Maldives to watch**.
-- For a selected area, open **Ride → Ride ▾ → Send area to watch**. Position the crosshair, tap Use map center, select 500 m, 1 km, 2 km or 5 km and tap Download. Preview the streets and tap Send to watch. Ride tiles uses your saved basemap first and can request missing tiles from OpenFreeMap. OSM sends the area bounds to Overpass. Coverage and direction tags vary. More than 6,400 segments requires a smaller selection.
+- For the country map, open **Ride → Watch settings → Save Maldives offline**.
+- For a selected area, pan the Ride map, tap **Send area to watch**, select 500 m, 1 km, 2 km or 5 km and tap Download. Preview the streets and tap Send to watch. Ride tiles uses your saved basemap first and can request missing tiles from OpenFreeMap. OSM sends the area bounds to Overpass. Coverage and direction tags vary. More than 6,400 segments requires a smaller selection.
 - Save either map or both. Leave the panel open until Studio confirms the save. If automatic launch fails, open OrbitRide on the watch and retry. Previously installed Local and Atlas have separate storage. Re-send their data to OrbitRide before removing them. Removing OrbitRide can erase both maps.
 - Open OrbitRide. After six seconds without a live feed or an idle Studio heartbeat it uses watch GPS when a map is available. The idle phone can also be overridden by tapping Ride ready. Live directions take priority. The selected area takes precedence over the Maldives file where it has coverage.
 - The crown zooms. Tap Hold on to allow screen timeout, then GPS stops after a minute without interaction in this mode. Tap Offline to exit. The receiver stops after three minutes without a fix. Stock firmware may record GPS track points. While offline you get roads, position, direction markings where available and estimated speed. Turn instructions, destination routing and rerouting require the phone. Follow road signs.
@@ -24,9 +24,9 @@ City names typed for search and selected city coordinates rounded to two decimal
 
 For a full map, plan a route in **Ride** and start guidance. The watch draws a tilted road network with a blue route, a red destination marker, the next street when provided, speed when available, arrival time and remaining distance. Turn the crown to zoom. Direction arrows depend on one-way tags. Routes mirrored from third-party notifications have only the instruction and distance. While connected, Studio sends coordinates to align any saved area or country map under the streamed roads. A disconnected watch cannot compute new directions.
 
-Ride hosts Vela's map in the Studio activity. Complete the map welcome screen and grant location access. From **Ride ▾ → Watch & Bluetooth**, check or install the watch display and enable auto-open. Nearby geometry is visible to a recipient of the app channel. Only enable sharing with your own trusted watch.
+Ride starts with a local Maldives street preview. Pinch to zoom or pan to select an area. **Just drive** follows your position without a destination. **Plan route** opens search and turn guidance. Both require precise location. **Full map** opens the optional Vela renderer and its additional tools. Return with **Lite**. The preview does not use the full map renderer.
 
-Use **Ride ▾ → Driving mode** to follow current location and show GPS speed while this tab is active. A destination is optional. For directions use the normal route planner. Phone and watch display holds are separate session settings. They prevent timeout during active driving and leave the permanent system always-on display setting alone. A forced-on screen uses extra power. Set these controls while parked.
+Open **Watch settings** to enable auto-open. Share only with a trusted watch. With services enabled, opening Studio resumes the connection to the saved watch. Use **Reconnect** if needed. Changing watches is a separate pairing action.
 
 For areas without internet, download the basemap for your area using the map settings before leaving coverage. Streets for the watch come from the local PMTiles basemap first, with the map provider's network fallback when available. The phone sends simplified roads near you (about 800 m radius, refreshed after about 250 m), speed and position over the existing Bluetooth link. The phone must stay connected. Streaming mode does not save streets to the watch. Save the offline files in OrbitRide before leaving coverage. Empty coverage can leave only speed and the position marker. Download routing data too for offline directions.
 
@@ -60,3 +60,14 @@ From the repository root, use `bash orbit/build_release.sh "$work"` for release 
 For builds signed outside GitHub, run `python3 orbit/release_studio.py stage dist/Orbit-Studio-VERSION-CODE.apk` and push orbit/studio/release.json alongside the matching orbit/apps files to main or orbit11-offline-areas. The release action verifies and publishes the staged build. Staging blobs are temporary, so publish promptly and restage if GitHub has collected them. The release keeps the full APK. No keystore belongs in the repository.
 
 Studio discovers the versioned APK in public, stable releases. The permanent user download is [Orbit-Studio.apk](https://github.com/CHAOTIC-RAY/orbitfmc-companion/releases/latest/download/Orbit-Studio.apk). Reusing a version code with different bytes fails the check.
+
+### Lite map regression check
+
+Run after compilation with the Kotlin standard library on the classpath. The test checks the Malé and Hulhumalé viewports, the empty ocean case, segment limits and rejection of truncated input.
+
+```sh
+classes="$work/app/build/intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes"
+java -ea -cp "$classes:$KOTLIN_STDLIB" orbit/full/RoadTest14.java "$work/studio/src/main/assets/maldives.roads"
+```
+
+On a paired phone, reopen Studio with watch services enabled. Verify that it reconnects without showing the pairing flow. Switch between My Watch and Ride several times with location denied. The preview should remain usable. Grant precise location for Just drive, end the drive, and try Plan route. Test the optional Full map separately. Record phone model, Android version and crash trace if either path exits.

@@ -6,8 +6,8 @@
          // type in a per-chip build, see `splits` below). Defaults are local/dev only.
 -        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
 -        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
-+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 21
-+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.13.0"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 22
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.13.1"
  
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          vectorDrawables { useSupportLibrary = true }
@@ -16,7 +16,7 @@
                  ?.identifier ?: return@forEach
              val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
 -            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
-+            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 21
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 22
              output.versionCode.set(base + digit)
          }
      }
@@ -44,6 +44,234 @@
              }
              } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
              if (set == null) {
+--- /dev/null
++++ b/app/src/main/java/app/vela/RideLite.kt
+@@ -0,0 +1,225 @@
++package app.vela
++
++import android.Manifest.permission.*
++import android.content.pm.PackageManager
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.*
++import androidx.compose.foundation.gestures.detectTransformGestures
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.KeyboardActions
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
++import androidx.compose.ui.graphics.nativeCanvas
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.input.ImeAction
++import androidx.compose.ui.unit.*
++import androidx.lifecycle.*
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import app.vela.ui.*
++import app.vela.ui.map.MapViewModel
++import app.vela.core.model.LatLng
++import tools.fmc.companion.StudioRide
++import kotlinx.coroutines.*
++import kotlin.math.*
++
++@Composable internal fun LightRide(options:()->Unit) {
++    var advanced by remember { mutableStateOf(false) }
++    if(advanced){
++        Box(Modifier.fillMaxSize()){
++            RideMap(options)
++            FilledTonalButton({advanced=false},Modifier.align(Alignment.TopEnd).padding(8.dp)){Text("Lite")}
++        }
++        BackHandler{advanced=false}
++        return
++    }
++    val view=LocalView.current
++    val context=view.context
++    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
++    var mode by rememberSaveable { mutableStateOf("") }
++    var pending by remember { mutableStateOf("") }
++    var denied by remember { mutableStateOf(false) }
++    fun allowed()=context.checkSelfPermission(ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
++    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
++        denied=!allowed()
++        if(!denied)mode=pending
++    }
++    fun open(which:String){
++        if(allowed()){mode=which;denied=false}
++        else {pending=which;permission.launch(arrayOf(ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION))}
++    }
++    val vm=if(mode.isNotEmpty() && allowed())androidx.hilt.navigation.compose.hiltViewModel<MapViewModel>() else null
++    val state=vm?.state?.collectAsStateWithLifecycle()?.value
++    var started by remember { mutableStateOf(false) }
++    if(vm!=null) DisposableEffect(owner,vm){
++        val observer=LifecycleEventObserver{_,event->
++            if(event==Lifecycle.Event.ON_START){
++                started=true
++                AppVisibility.foreground.value=true
++                Clock24.refresh(context)
++                if(allowed())vm.startLocation(resume=true) else {mode="";denied=true}
++            }else if(event==Lifecycle.Event.ON_STOP){
++                started=false
++                AppVisibility.foreground.value=false
++            }
++        }
++        owner.lifecycle.addObserver(observer)
++        onDispose{owner.lifecycle.removeObserver(observer);AppVisibility.foreground.value=false;started=false}
++    }
++    val free=mode=="drive" && state?.navigating!=true
++    if(free && started && state!=null){
++        val scope=rememberCoroutineScope()
++        val roads=remember{CruiseMap(scope)}
++        DisposableEffect(Unit){onDispose{StudioRide.cruising("",false,null)}}
++        val here=state.myLocation?.takeUnless{state.myLocationStale}
++        val miles=Units.imperial.value
++        val speed=here?.let{state.mySpeed}?.takeIf{it.isFinite()}?.let{(it*(if(miles)2.23694 else 3.6)).roundToInt().coerceIn(0,999)}
++        val course=state.myBearing?.takeIf{it.isFinite()}?:0f
++        val label=if(speed==null)"Waiting for GPS" else "$speed "+if(miles)"mph" else "km/h"
++        SideEffect{
++            StudioRide.cruising(label,miles){seq,snap->withContext(Dispatchers.Main.immediate){
++                roads.frames(seq,snap,here,course,label,miles)
++            }}
++        }
++    }
++    val fix=state?.myLocation?.takeUnless{state.myLocationStale || !it.lat.isFinite() || !it.lng.isFinite()}
++    val current=fix?:LatLng(4.175,73.51)
++    var manual by remember { mutableStateOf<LatLng?>(null) }
++    val center=manual?:current
++    val route=state?.activeRoute
++    val miles=Units.imperial.value
++    val speed=state?.mySpeed?.takeIf{fix!=null && it.isFinite()}?.let{(it*(if(miles)2.23694 else 3.6)).roundToInt().toString()+if(miles)" mph" else " km/h"}
++    LaunchedEffect(mode){manual=null}
++    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
++        Row(Modifier.padding(top=10.dp),verticalAlignment=Alignment.CenterVertically){
++            Text("Ride",Modifier.weight(1f),fontSize=34.sp,fontWeight=FontWeight.Bold)
++            FilledTonalButton(options){Text("Watch settings")}
++        }
++        StreetPreview(center,fix,route?.polyline.orEmpty(),when{
++            manual!=null -> "Map center"
++            vm==null -> "Malé · Preview"
++            fix==null -> "Waiting for GPS"
++            else -> speed?:"Current location"
++        },{manual=it},if(manual!=null)({manual=null}) else null)
++        if(denied)Text("Allow precise location to start a drive or plan a route.")
++        if(vm==null){
++            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
++                Button({open("route")},Modifier.weight(1f).heightIn(min=52.dp)){Text("Plan route")}
++                FilledTonalButton({open("drive")},Modifier.weight(1f).heightIn(min=52.dp)){Text("Just drive")}
++            }
++        }else if(state!=null){
++            if(state.navigating || free){
++                if(state.navigating)Text(when { state.nav.arrived -> "Arrived"; state.nav.offRoute -> "Rerouting…"; else -> route?.maneuvers?.getOrNull(state.nav.stepIndex)?.instruction?:"Navigation active" },fontSize=21.sp,fontWeight=FontWeight.SemiBold)
++                Button({if(state.navigating)vm.stopNav();mode=""},Modifier.fillMaxWidth()){Text(if(free)"End drive" else "End navigation")}
++            }else{
++                if(!state.directionsOpen && route==null){
++                    OutlinedTextField(state.query,{vm.onQueryChange(it)},Modifier.fillMaxWidth(),
++                        placeholder={Text("Where to?")}, singleLine=true,shape=RoundedCornerShape(18.dp),
++                        keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={vm.search()}),
++                        trailingIcon={TextButton({vm.search()},enabled=state.query.isNotBlank()){Text("Go")}})
++                    if(state.searching)LinearProgressIndicator(Modifier.fillMaxWidth())
++                    state.results.ifEmpty{state.suggestions}.take(4).forEach{place->
++                        Text(place.name,Modifier.fillMaxWidth().clickable{vm.directionsTo(place)}.padding(12.dp),maxLines=2)
++                    }
++                }else{
++                    state.selected?.let{Text(it.name,fontSize=20.sp,fontWeight=FontWeight.Bold)}
++                    route?.let{Text("${(it.durationSeconds/60.0).roundToInt()} min · "+if(miles)"%.1f mi".format(it.distanceMeters/1609.344) else "%.1f km".format(it.distanceMeters/1000.0))}
++                    Button({manual=null;vm.startNav()},Modifier.fillMaxWidth(),enabled=route!=null && fix!=null){Text("Start navigation")}
++                }
++                state.status?.let{Text(it,maxLines=3)}
++                TextButton({vm.clearRoute();vm.clearSearch();mode=""}){Text("Cancel")}
++            }
++        }
++        Surface(shape=RoundedCornerShape(20.dp),color=Color(0xff1c1c1e)){
++            Column{
++                fun send(){StudioRide.area=center.lat to center.lng}
++                val items=listOf("Send area to watch" to ::send,"Full map" to {advanced=true})
++                items.forEachIndexed{i,item->
++                    if(i>0) HorizontalDivider(Modifier.padding(start=18.dp),color=Color(0xff373739))
++                    Row(Modifier.fillMaxWidth().clickable{item.second()}.padding(horizontal=18.dp,vertical=14.dp),verticalAlignment=Alignment.CenterVertically){
++                        Text(item.first,Modifier.weight(1f),color=Color.White,fontSize=17.sp)
++                        Text("›",color=Color.LightGray,fontSize=22.sp)
++                    }
++                }
++            }
++        }
++        Spacer(Modifier.height(10.dp))
++    }
++}
++
++@Composable private fun StreetPreview(center:LatLng,fix:LatLng?,route:List<LatLng>,label:String,pan:(LatLng)->Unit,recenter:(()->Unit)?){
++    val assets=LocalView.current.context.assets
++    val streets by produceState<RideStreets?>(null){
++        value=withContext(Dispatchers.IO){try{RideStreets(assets.open("maldives.roads").use{it.readBytes()})}catch(e:java.io.IOException){null}}
++    }
++    val x=(center.lng*100).roundToInt()
++    val y=(center.lat*100).roundToInt()
++    val lines by produceState<RideStreets.Lines?>(null,streets,x,y){
++        value=withContext(Dispatchers.Default){runCatching{streets?.around(y/100.0,x/100.0)}.getOrNull()}
++    }
++    var span by remember { mutableFloatStateOf(1400f) }
++    val target by rememberUpdatedState(center)
++    val paint=remember{android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{strokeCap=android.graphics.Paint.Cap.ROUND}}
++    val course=remember(route){
++        android.graphics.Path().apply{
++            val step=max(1,route.size/2500)
++            for(i in route.indices step step){
++                val p=route[i]
++                val px=(p.lng*1e7/180-3888889).toFloat()
++                val py=(p.lat*1e7/180+111111).toFloat()
++                if(i==0)moveTo(px,py) else lineTo(px,py)
++            }
++            route.lastOrNull()?.let{lineTo((it.lng*1e7/180-3888889).toFloat(),(it.lat*1e7/180+111111).toFloat())}
++        }
++    }
++    Box(Modifier.fillMaxWidth().height(288.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xff101d2c))){
++        Canvas(Modifier.fillMaxSize().pointerInput(Unit){
++            detectTransformGestures{_,delta,zoom,_->
++                val unit=span/size.width.coerceAtLeast(1)*9e-6
++                span=(span/zoom).coerceIn(220f,3600f)
++                pan(LatLng((target.lat+delta.y*unit).coerceIn(-85.0,85.0),(target.lng-delta.x*unit).coerceIn(-180.0,180.0)))
++            }
++        }){
++            val k=size.width*2/span
++            drawIntoCanvas{
++                val c=it.nativeCanvas
++                c.save()
++                c.translate(size.width/2,size.height/2)
++                c.scale(k,-k)
++                c.translate(-(center.lng*1e7/180-3888889).toFloat(),-(center.lat*1e7/180+111111).toFloat())
++                paint.style=android.graphics.Paint.Style.STROKE
++                lines?.let{l->
++                    paint.color=0xff364e68.toInt();paint.strokeWidth=1.5.dp.toPx()/k;c.drawLines(l.thin,paint)
++                    paint.color=0xff7288a0.toInt();paint.strokeWidth=2.6.dp.toPx()/k;c.drawLines(l.wide,paint)
++                }
++                paint.color=0xff339aff.toInt();paint.strokeWidth=5.dp.toPx()/k;c.drawPath(course,paint)
++                paint.style=android.graphics.Paint.Style.FILL
++                fix?.let{p->
++                    val px=(p.lng*1e7/180-3888889).toFloat()
++                    val py=(p.lat*1e7/180+111111).toFloat()
++                    paint.color=-1;c.drawCircle(px,py,9.dp.toPx()/k,paint)
++                    paint.color=0xff168aff.toInt();c.drawCircle(px,py,6.dp.toPx()/k,paint)
++                }
++                c.restore()
++            }
++        }
++        Text(label,Modifier.padding(12.dp).background(Color(0xdd000000),RoundedCornerShape(24.dp)).padding(12.dp,7.dp),color=Color.White,fontWeight=FontWeight.Bold)
++        if(recenter!=null){
++            Text("＋",Modifier.align(Alignment.Center),color=Color.White,fontSize=22.sp)
++            FilledTonalButton(recenter,Modifier.align(Alignment.BottomEnd).padding(bottom=24.dp,end=10.dp)){Text("Recenter")}
++        }
++        if(lines?.let{it.thin.isEmpty() && it.wide.isEmpty()}==true)Text("No local streets · Try Full map",Modifier.align(Alignment.TopCenter).padding(top=68.dp),color=Color.White)
++        Text("© OpenStreetMap contributors · OpenMapTiles",Modifier.align(Alignment.BottomStart).background(Color(0xaa000000)).padding(5.dp),color=Color.White,fontSize=10.sp,lineHeight=12.sp)
++    }
++}
 --- /dev/null
 +++ b/app/src/main/java/app/vela/RideMap.kt
 @@ -0,0 +1,145 @@
@@ -192,13 +420,68 @@
 +        .putInt((p.lng*1e7).roundToInt()).putInt((p.lat*1e7).roundToInt())
 +        .put((kmh?.coerceIn(0,254)?:255).toByte()).array()
 +}
+--- /dev/null
++++ b/app/src/main/java/app/vela/RideStreets.kt
+@@ -0,0 +1,52 @@
++package app.vela
++
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import kotlin.math.*
++
++/** Local street geometry in the same two-metre coordinate system as the watch's country pack. */
++internal class RideStreets(private val data:ByteArray) {
++    data class Lines(val thin:FloatArray,val wide:FloatArray)
++    fun around(lat:Double,lon:Double):Lines {
++        val cx=(lon*1e7/180).toInt()-3888889
++        val cy=(lat*1e7/180).toInt()+111111
++        val bytes=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
++        val paths=arrayOf(FloatArray(24000),FloatArray(24000))
++        val size=IntArray(2)
++        fun u()=bytes.get().toInt() and 255
++        while(bytes.hasRemaining()){
++            val gx=u()*2048
++            val gy=u()*2048
++            val length=bytes.short.toInt() and 65535
++            require(length in 1..bytes.remaining())
++            val end=bytes.position()+length
++            if(max(abs(cx-gx-1024),abs(cy-gy-1024))>4100){
++                bytes.position(end)
++                continue
++            }
++            while(bytes.position()<end){
++                val tag=u()
++                val layer=tag shr 7
++                val n=tag and 127
++                require(n>=2)
++                val v=u() or (u() shl 8) or (u() shl 16)
++                var x=gx+(v and 2047)
++                var y=gy+((v shr 11) and 2047)
++                repeat(n-1){
++                    val a=x;val b=y
++                    val dx=bytes.get().toInt()
++                    if(dx == -128){x+=bytes.short.toInt();y+=bytes.short.toInt()}
++                    else{x+=dx;y+=bytes.get().toInt()}
++                    val arr=paths[layer];val i=size[layer]
++                    if(i+4<=arr.size && min(a,x)<=cx+3000 && max(a,x)>=cx-3000 &&
++                        min(b,y)<=cy+3000 && max(b,y)>=cy-3000){
++                        arr[i]=a.toFloat();arr[i+1]=b.toFloat();arr[i+2]=x.toFloat();arr[i+3]=y.toFloat()
++                        size[layer]+=4
++                    }
++                }
++            }
++            require(bytes.position()==end)
++        }
++        return Lines(paths[0].copyOf(size[0]),paths[1].copyOf(size[1]))
++    }
++}
 --- a/app/src/main/java/app/vela/VelaApp.kt
 +++ b/app/src/main/java/app/vela/VelaApp.kt
 @@ -87,6 +87,7 @@
          app.vela.ui.AppTune.install()
          tools.fmc.companion.initializeStudio(this)
          super.onCreate()
-+        tools.fmc.companion.StudioRide.map = { options -> RideMap(options) }
++        tools.fmc.companion.StudioRide.map = { options -> LightRide(options) }
          // A build's own data links (a local test server, -PobfManifestUrl= and the like), before
          // anything fetches. Blank means the compiled default in VelaLinks.
          app.vela.core.config.VelaLinks.compiled = mapOf(
@@ -287,6 +570,17 @@
      private var locationJob: Job? = null
      /** The phone feed was stopped (or not started) because nothing reads it: no map on screen, no
       *  drive, no transit guidance, no location test. Restarted when one of them comes back. */
+--- a/app/src/main/java/app/vela/ui/map/VelaMapView.kt
++++ b/app/src/main/java/app/vela/ui/map/VelaMapView.kt
+@@ -1364,7 +1364,7 @@
+         }
+         prefs.edit().putBoolean("map_init_inflight", true).apply()
+         val opts = org.maplibre.android.maps.MapLibreMapOptions.createFromAttributes(context)
+-            .textureMode(prefs.getBoolean("texture_render", fragileGpuDefault()))
++            .textureMode(prefs.getBoolean("texture_render", true))
+         // Open where the app already thinks it is (last known fix or the simulated point), at
+         // street zoom: from MapLibre's world default the first follow flew in through every zoom.
+         // A start view (Settings > Map, "Where the map opens") comes with its own zoom.
 --- a/core/src/main/java/app/vela/core/data/naming/RoadNameTiles.kt
 +++ b/core/src/main/java/app/vela/core/data/naming/RoadNameTiles.kt
 @@ -298,7 +298,23 @@
@@ -348,8 +642,8 @@
          minSdk = 31
 -        buildConfigField("int", "VERSION_CODE", "16")
 -        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
-+        buildConfigField("int", "VERSION_CODE", "21")
-+        buildConfigField("String", "VERSION_NAME", "\"0.13.0\"")
++        buildConfigField("int", "VERSION_CODE", "22")
++        buildConfigField("String", "VERSION_NAME", "\"0.13.1\"")
      }
      buildFeatures { compose=true; buildConfig=true }
      compileOptions {
@@ -459,6 +753,22 @@
 +        }){Text(if(roads==null)"Download" else "Send to watch")}
 +    })
 +}
+--- a/studio/src/main/java/tools/fmc/companion/DirectPair.kt
++++ b/studio/src/main/java/tools/fmc/companion/DirectPair.kt
+@@ -119,8 +119,11 @@
+     }
+     val linked=directEnabled(c)
+     Tile("Direct pairing",if(linked) "Orbit manages this watch · "+DirectState.message else "Connect your CMF Watch Pro 2 directly to Studio.",Modifier.fillMaxWidth()){
+-        TextButton(search,enabled=!model.installing && !model.isChecking){Text(if(linked)"Reconnect or change watch" else "Pair watch")}
+-        if(linked && !model.services)TextButton(start){Text("Start bridge")}
++        TextButton(search,enabled=!model.installing && !model.isChecking){Text(if(linked)"Change watch or pair again" else "Pair watch")}
++        if(linked && !RpcService.connected()){
++            val resume=withBluetooth{RpcService.start(c)}
++            TextButton(if(model.services)resume else start){Text("Reconnect saved watch")}
++        }
+     }
+     if(!open)return
+     fun close(){if(!working){scan?.cancel();open=false}}
 --- /dev/null
 +++ b/studio/src/main/java/tools/fmc/companion/LocalRoads.kt
 @@ -0,0 +1,86 @@
@@ -558,6 +868,21 @@
  class MainActivity : ComponentActivity() {
      private val model: AppModel by viewModels()
      private val nav = Nav()
+@@ -18,13 +19,13 @@
+         enableEdgeToEdge()
+         if (savedInstanceState == null) Analytics.start(this)
+         if (savedInstanceState == null) handle(intent)
+-        if (model.services) RpcService.start(this)
+         setContent { FmcTheme { App(model, nav) } }
+     }
+ 
+     /** Back from the browser without an answer: the user closed the sign-in. AuthActivity comes first with one. */
+     override fun onResume() {
+         super.onResume()
++        if (model.services && !RpcService.connected()) RpcService.start(this)
+         Logins.back(null)
+     }
+ 
 --- a/studio/src/main/java/tools/fmc/companion/OrbitDevice.kt
 +++ b/studio/src/main/java/tools/fmc/companion/OrbitDevice.kt
 @@ -83,12 +83,13 @@
@@ -726,8 +1051,21 @@
  }==true
  
  @Composable internal fun SharedDisplaySetup(model:AppModel){
-@@ -64,7 +64,7 @@
-         !ready->"Phone navigation works independently."
+@@ -43,7 +43,7 @@
+         catch(e:Exception){note=e.message?:"Setup failed. Try again."}
+         finally{busy=false}
+     }}
+-    Text("Calls, music and directions share one watch display. Studio includes it. Return to your watch face before setup.",color=muted)
++    Text("Return to your watch face to install the shared display.",color=muted)
+     AppUpdates.progress["vela-nav"]?.let{LinearProgressIndicator(progress={it.toFloat()},modifier=Modifier.fillMaxWidth())}
+     if(note.isNotEmpty())Text(note,color=amber)
+     Button(onClick=install,enabled=!busy && !model.installing && !model.isChecking && AppUpdates.progress.isEmpty()){
+@@ -61,10 +61,10 @@
+     val test=Ride.testing()
+     val online=RpcService.connected()
+     Tile("Watch directions",when{
+-        !ready->"Phone navigation works independently."
++        !ready->"Set up OrbitRide for directions on your wrist."
          !online->"Bridge offline"
          test||enabled->Ride.message
 -        else->"Ready · Orbit 05 required for auto-open"
@@ -735,10 +1073,12 @@
      },Modifier.fillMaxWidth()){
          SharedDisplaySetup(model)
          Row(verticalAlignment=Alignment.CenterVertically) {
-@@ -80,6 +80,26 @@
+@@ -79,7 +79,27 @@
+             TextButton({if(test)Ride.cancelTest() else {Ride.test(requireNotNull(id));if(!online)start()}}){
                  Text(if(test)"End test" else "Test on watch")
              }
-             if(!online)TextButton(start){Text("Start bridge")}
+-            if(!online)TextButton(start){Text("Start bridge")}
++            if(!online)TextButton(start){Text("Reconnect watch")}
 +            var saving by remember{mutableStateOf(false)}
 +            var info by remember{mutableStateOf("")}
 +            val scope=rememberCoroutineScope()
@@ -755,7 +1095,7 @@
 +                }
 +            }
 +            TextButton(onClick=save,enabled=online && !saving && AppUpdates.progress.isEmpty()){
-+                Text(if(saving)"Sending…" else "Save Maldives to watch")
++                Text(if(saving)"Sending…" else "Save Maldives offline")
 +            }
 +            if(info.isNotEmpty()) Text(info)
 +            Text("Keep this screen open while sending. Map data © OpenStreetMap contributors (ODbL) and OpenMapTiles (CC BY 4.0).",color=muted)
@@ -764,6 +1104,15 @@
              Text("OrbitRide works directly. Notification access is optional for mirroring navigation from other apps.",color=muted)
 --- a/studio/src/main/java/tools/fmc/companion/RpcService.kt
 +++ b/studio/src/main/java/tools/fmc/companion/RpcService.kt
+@@ -94,7 +94,7 @@
+             stopSelf()
+             return START_NOT_STICKY
+         }
+-        if (job == null) job = scope.launch { run() }
++        if (job?.isActive != true) job = scope.launch { run() }
+         return START_STICKY
+     }
+ 
 @@ -112,12 +112,14 @@
              val link = BleLink(this)
              try {
@@ -789,7 +1138,7 @@
                  live = session
                  if(directEnabled(this))DirectState.message="Connected"
                  retry=3000L
-@@ -139,7 +142,8 @@
+@@ -139,19 +142,23 @@
                  kotlinx.coroutines.coroutineScope {
                      val ringer=WatchRing()
                      val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id,ringer) } else null
@@ -798,16 +1147,25 @@
 +                    try { listen(session,phone,figos,id,ringer) } finally { weather?.cancel();ride?.cancel() }
                  }
              } catch (e: CancellationException) {
-                 throw e
-@@ -149,6 +153,7 @@
+-                throw e
++                // A child operation can time out without the bridge being stopped.
++                if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw e
++                if(directEnabled(this))DirectState.message="Reconnecting…"
+             } catch (e: Exception) {
+                 if(directEnabled(this))DirectState.message=if(e is tools.fmc.companion.wire.UploadError.AuthFailed)"Pair again" else "Retrying connection"
+                 Log.w(TAG, "link: ${e.message}")
                  DevLog.log(this, "link: ${e.message}")
              } finally {
                  live = null
 +                StockWeather.detach(link)
                  link.disconnect()
              }
-             delay(retry);retry=minOf(retry*2,30000L)
-@@ -181,11 +186,23 @@
+-            delay(retry);retry=minOf(retry*2,30000L)
++            delay(retry);retry=minOf(retry*2,if(directEnabled(this))15000L else 30000L)
+         }
+     }
+ 
+@@ -181,11 +188,23 @@
                  kLock.withLock { s.ping() } // registers again (a rebooted watch forgets us) and throws on a dead link
                  continue
              }
@@ -832,7 +1190,7 @@
              if(!figos && m.size==4 && m[0].toInt()==77 && m[1].toInt()==56){
                  val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
                  if((pkg=="orbit-player" && Grants(this).of(pkg)["media"]==true && osAllows(this,"media")) || (pkg=="vela-nav" && Ride.owns(slot) && Ride.autoMusic(this,watchId))){
-@@ -366,6 +383,12 @@
+@@ -366,6 +385,12 @@
  
          /** The session of the running service. */
          @Volatile private var live: KSession? = null
@@ -845,6 +1203,144 @@
          fun connected()=live!=null
          private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Default)
          private var told: Job? = null
+--- a/studio/src/main/java/tools/fmc/companion/Screens.kt
++++ b/studio/src/main/java/tools/fmc/companion/Screens.kt
+@@ -820,25 +820,30 @@
+         LazyColumn(state=watchList) {
+             item {
+                 Column(Modifier.padding(16.dp,10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+-                    Row(verticalAlignment=Alignment.CenterVertically){
+-                        Text("My Watch",Modifier.weight(1f),fontSize=32.sp,fontWeight=FontWeight.Bold)
+-                        TextButton({nav.watchPage="Direct pairing"}){Text("Pair watch")}
+-                    }
++                    Text("My Watch",fontSize=34.sp,fontWeight=FontWeight.Bold)
+                     StudioSearch(search,"Search controls"){search=it}
+-                    Row(verticalAlignment=Alignment.CenterVertically){
+-                        Column(Modifier.weight(1f)){
+-                            Text(context.getSharedPreferences("orbit-device",0).getString("name",null)?:"CMF Watch Pro 2",fontWeight=FontWeight.SemiBold)
+-                            Tick()
+-                            val online=RpcService.connected()
+-                            val prefs=context.getSharedPreferences("orbit-device",0)
+-                            val battery=context.getSharedPreferences("orbit-readings-"+prefs.getString("id",""),0).getInt("battery",-1)
+-                            Text((if(online)"Bridge online" else "Bridge offline")+(if(battery>=0)" · $battery% last sync" else ""),fontSize=13.sp,color=if(online)Fmc.success else muted)
++                }
++            }
++            if(search.isBlank())item{
++                Tick()
++                Section {
++                    WatchStatus(model,directEnabled(context),RpcService.connected()){check()}
++                    val paired=directEnabled(context)
++                    val online=RpcService.connected()
++                    if(paired){
++                        val prefs=context.getSharedPreferences("orbit-device",0)
++                        val battery=context.getSharedPreferences("orbit-readings-"+prefs.getString("id",""),0).getInt("battery",-1)
++                        val resume=withBluetooth{RpcService.start(context)}
++                        Row(verticalAlignment=Alignment.CenterVertically){
++                            Text((if(online)"Connected" else if(model.services)DirectState.message else "Services off")+
++                                if(battery in 0..100)"  ·  $battery% last sync" else "",
++                                Modifier.weight(1f),color=if(online)Fmc.success else muted,fontSize=14.sp)
++                            if(!online) TextButton(if(model.services)resume else startServices){Text("Reconnect")}
+                         }
+-                        TextButton(if(model.services)check else startServices){Text(if(model.services)"Check watch" else "Start bridge")}
+-                    }
+-                }
+-            }
+-            if(search.isNotBlank())item { WatchLinks(search){if(it=="Widgets")nav.widgets=true else if(it=="OrbitRide")nav.tab=3 else nav.watchPage=it} }
++                    }
++                }
++            }
++            if(search.isNotBlank())item { WatchLinks(search,model.runsFigos){if(it=="Widgets")nav.widgets=true else nav.watchPage=it} }
+             AppUpdate.available?.let { r ->
+                 item {
+                     Section(footer = AppUpdate.error) {
+@@ -926,25 +931,11 @@
+                     readError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                 }
+             }
+-            if(search.isBlank())item { WatchLinks(""){if(it=="Widgets")nav.widgets=true else if(it=="OrbitRide")nav.tab=3 else nav.watchPage=it} }
+-            item {
+-                Section(footer = stringResource(R.string.orbit_ui_watch_footer)) {
+-                    WatchStatus(model) { check() }
+-                    // the watch is usually there: read it on opening, as the Apps tab does
+-
+-                }
+-            }
++            if(search.isBlank())item { WatchLinks("",model.runsFigos){if(it=="Widgets")nav.widgets=true else nav.watchPage=it} }
+             item {
+                 // updates are checked right after each connect: the Firmware row shows them
+                 LaunchedEffect(model.phase) { if (model.phase is Phase.Checked) FirmwareModel.refresh(model) }
+                 Section {
+-                    // figOS replaces the stock launcher and its cards
+-                    if (model.phase is Phase.Checked && model.loader?.figos != true) {
+-                        NavRow(stringResource(R.string.orbit_ui_widgets), onClick = { nav.widgets = true }) {
+-                            IconTile(painterResource(R.drawable.ic_apps), Color(0xFFFB8C00))
+-                        }
+-                        HorizontalDivider()
+-                    }
+                     if (model.phase is Phase.Checked) {
+                         // an update under way goes on off the page: the row says where it is
+                         NavRow(stringResource(R.string.orbit_ui_firmware), FirmwareModel.status(model.loader), FirmwareModel.updates(model.loader), onClick = { nav.firmware = true }) {
+@@ -962,8 +953,6 @@
+             }
+             item {
+                 Section(stringResource(R.string.orbit_ui_settings), footer = stringResource(R.string.orbit_ui_services_footer)) {
+-                    NavRow("Software Update",BuildConfig.VERSION_NAME,onClick={nav.watchPage="Software Update"}){IconTile(Icons.Default.Build,Color.Gray)}
+-                    HorizontalDivider()
+                     Row(verticalAlignment = Alignment.CenterVertically) {
+                         Text(stringResource(R.string.orbit_ui_services_switch), Modifier.weight(1f))
+                         Switch(model.services, { on -> if (on) startServices() else model.switchServices(false) })
+@@ -1079,7 +1068,7 @@
+ 
+ /** The watch tile from workout-companion's WatchView, with Zeron's capsule button under it. */
+ @Composable
+-private fun WatchStatus(model: AppModel, check: () -> Unit) {
++private fun WatchStatus(model: AppModel, paired:Boolean, online:Boolean, check: () -> Unit) {
+     val phase = model.phase
+     // the bezel is the layout: the same gap above it and to the button; case and strap get cut by both
+     Column(Modifier.padding(bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+@@ -1120,12 +1109,12 @@
+                     is Phase.Failed -> phase.message to Fmc.warning
+                 }
+                 // one line each: a taller row would move the watch
+-                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                Text(context.getSharedPreferences("orbit-device",0).getString("name",null) ?: title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                if(!paired || phase is Phase.Failed || phase == Phase.Checking || model.installing) Text(detail, style = MaterialTheme.typography.bodyMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+             }
+         }
+         // opaque while disabled: the strap runs under it
+-        Box(Modifier.background(MaterialTheme.colorScheme.surface, CircleShape)) {
++        if(!paired || online) Box(Modifier.background(MaterialTheme.colorScheme.surface, CircleShape)) {
+             PrimaryButton(if (phase == Phase.Idle) stringResource(R.string.orbit_ui_connect) else stringResource(R.string.orbit_ui_check_again), phase != Phase.Checking, check)
+         }
+     }
+--- a/studio/src/main/java/tools/fmc/companion/SecureStore.kt
++++ b/studio/src/main/java/tools/fmc/companion/SecureStore.kt
+@@ -19,6 +19,7 @@
+     private val prefs = context.getSharedPreferences("secure", Context.MODE_PRIVATE)
+ 
+     private val key: SecretKey by lazy {
++        synchronized(KEY_LOCK) {
+         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+         ks.getKey(ALIAS, null) as SecretKey? ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+             .apply {
+@@ -29,6 +30,8 @@
+                         .build(),
+                 )
+             }.generateKey()
++    }
++
+     }
+ 
+     operator fun get(name: String): String? = prefs.getString(name, null)?.let { stored ->
+@@ -51,6 +54,7 @@
+     }
+ 
+     private companion object {
++        val KEY_LOCK = Any()
+         const val ALIAS = "fmc-companion"
+         const val MODE = "AES/GCM/NoPadding"
+     }
 --- /dev/null
 +++ b/studio/src/main/java/tools/fmc/companion/StockWeather.kt
 @@ -0,0 +1,135 @@
@@ -985,20 +1481,55 @@
 +}
 --- a/studio/src/main/java/tools/fmc/companion/StudioDesign.kt
 +++ b/studio/src/main/java/tools/fmc/companion/StudioDesign.kt
-@@ -77,10 +77,10 @@
+@@ -77,25 +77,30 @@
      Text("Explore faces",fontWeight=FontWeight.Bold,fontSize=21.sp)
  }
  
 -private val features=listOf("Direct pairing","Watch calls","Orbit Music","OrbitRide","Rambler","Reminders & quiet hours","Widgets","Software Update")
-+private val features=listOf("Direct pairing","Watch calls","Orbit Music","OrbitRide","Rambler","Reminders & quiet hours","Widgets","Software Update","Weather")
- @Composable internal fun WatchLinks(query:String,select:(String)->Unit){
+-@Composable internal fun WatchLinks(query:String,select:(String)->Unit){
 -    val colors=listOf(0xff2582ff,0xff31c765,0xffff355a,0xff3277ed,0xff9543eb,0xffff761a,0xff3da7de,0xff77777e)
 -    val marks=listOf("ᛒ","☎","♫","➤","≋","✓","⁙","↓")
-+    val colors=listOf(0xff2582ff,0xff31c765,0xffff355a,0xff3277ed,0xff9543eb,0xffff761a,0xff3da7de,0xff77777e,0xff369dff)
-+    val marks=listOf("ᛒ","☎","♫","➤","≋","✓","⁙","↓","☀")
-     val results=features.indices.filter{features[it].contains(query.trim(),true)}
-     if(results.isEmpty())Text("No matching controls",Modifier.padding(20.dp),color=muted)
-     results.chunked(4).forEach{rows->
+-    val results=features.indices.filter{features[it].contains(query.trim(),true)}
+-    if(results.isEmpty())Text("No matching controls",Modifier.padding(20.dp),color=muted)
+-    results.chunked(4).forEach{rows->
+-        Column(Modifier.padding(horizontal=16.dp,vertical=7.dp).clip(RoundedCornerShape(16.dp)).background(panel)){
+-            rows.forEachIndexed{index,i->
+-                if(index>0)HorizontalDivider(Modifier.padding(start=61.dp),color=Color(0xff38383b))
+-                Row(Modifier.fillMaxWidth().clickable{select(features[i])}.padding(14.dp,10.dp),
+-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
+-                    Box(Modifier.size(32.dp).background(Color(colors[i]),CircleShape),contentAlignment=Alignment.Center){
+-                        if(i==0 || i==6)Icon(painterResource(if(i==0)R.drawable.ic_watch else R.drawable.ic_apps),null,Modifier.size(19.dp),tint=Color.White)
+-                        else Text(marks[i],fontSize=19.sp,color=Color.White)
++private val features=listOf("Direct pairing","Watch calls","Orbit Music","Rambler","Reminders & quiet hours","Widgets","Weather","Software Update")
++@Composable internal fun WatchLinks(query:String,figos:Boolean,select:(String)->Unit){
++    val colors=listOf(0xff2582ff,0xff30c964,0xffff375f,0xffaf52de,0xffff9500,0xff5e5ce6,0xff32ade6,0xff77777e)
++    val marks=listOf("","☎","♫","≋","✓","","☀","↓")
++    val sections=listOf("Connection" to 0..1,"Apps & controls" to 2..6,"System" to 7..7)
++    val choices=features.indices.filter{features[it].contains(query.trim(),true)&&(!figos||it!=5)}
++    if(choices.isEmpty())Text("No matching controls",Modifier.padding(20.dp),color=muted)
++    sections.forEach{(title,range)->
++        val rows=choices.filter{it in range}
++        if(rows.isNotEmpty()){
++            Text(title.uppercase(),Modifier.padding(start=30.dp,top=18.dp,bottom=6.dp),fontSize=12.sp,color=muted,letterSpacing=0.5.sp)
++            Column(Modifier.padding(horizontal=16.dp).clip(RoundedCornerShape(18.dp)).background(panel)){
++                rows.forEachIndexed{index,i->
++                    if(index>0)HorizontalDivider(Modifier.padding(start=59.dp),color=Color(0xff38383b),thickness=0.5.dp)
++                    Row(Modifier.fillMaxWidth().clickable{select(features[i])}.padding(14.dp,11.dp),
++                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(13.dp)){
++                        Box(Modifier.size(32.dp).background(Color(colors[i]),RoundedCornerShape(9.dp)),contentAlignment=Alignment.Center){
++                            if(i==0 || i==5) Icon(painterResource(if(i==0)R.drawable.ic_watch else R.drawable.ic_apps),null,Modifier.size(19.dp),tint=Color.White)
++                            else Text(marks[i],fontSize=20.sp,color=Color.White)
++                        }
++                        Text(features[i],Modifier.weight(1f),fontSize=16.sp)
++                        if(i==7)Text(AppUpdate.available?.name?:BuildConfig.VERSION_NAME,color=if(AppUpdate.available==null)muted else amber,fontSize=14.sp)
++                        Text("›",color=muted,fontSize=22.sp)
+                     }
+-                    Text(features[i],Modifier.weight(1f),fontSize=16.sp)
+-                    if(i==7)Text(AppUpdate.available?.name?:BuildConfig.VERSION_NAME,color=if(AppUpdate.available==null)muted else amber,fontSize=14.sp)
+-                    Text("›",color=muted,fontSize=22.sp)
+                 }
+             }
+         }
 --- a/studio/src/main/java/tools/fmc/companion/StudioRide.kt
 +++ b/studio/src/main/java/tools/fmc/companion/StudioRide.kt
 @@ -3,6 +3,7 @@
@@ -1024,12 +1555,12 @@
      @Volatile internal var drive:RideDrive?=null
      @Volatile private var sequence=0L
      fun stop(){drive=null}
-@@ -30,23 +39,24 @@
+@@ -30,23 +39,27 @@
  class StudioFileProvider:androidx.core.content.FileProvider()
  
  @Composable internal fun RideScreen(model:AppModel){
 -    val c=LocalContext.current
-+    var settings by rememberSaveable{mutableStateOf(false)}
++    var settings by remember{mutableStateOf(false)}
 +    val show=StudioRide.map
 +    if(show==null){Text("Map unavailable");return}
 +    Box(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.systemBars)){show{settings=true}}
@@ -1055,17 +1586,41 @@
 -            }
 +    ModalBottomSheet(onDismissRequest=close){
 +        LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-+            item {Text("OrbitRide",fontSize=28.sp,fontWeight=FontWeight.Bold)}
++            item {Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
++                Text("Ride settings",Modifier.weight(1f),fontSize=24.sp,fontWeight=FontWeight.Bold)
++                TextButton(close){Text("Done",color=amber)}
++            }}
 +            item {RidePanel(model,start,now)}
-+            item {Text("OrbitRide uses watch GPS after 6 seconds without live navigation. Save Maldives here or choose Send area to watch on the Ride map. A selected area takes priority. Offline mode shows streets and speed. Tap Offline to exit.",color=muted)}
++            item {Text("With a saved map, your watch can show roads and GPS speed when the phone disconnects. Turn-by-turn directions need your phone.",color=muted)}
          }
 -        item {RidePanel(model,start,now)}
 -        item {Text("Navigation powered by Vela · Map and routing services use Vela’s privacy settings.",color=muted,fontSize=13.sp)}
      }
  }
+--- a/studio/src/main/java/tools/fmc/companion/Update.kt
++++ b/studio/src/main/java/tools/fmc/companion/Update.kt
+@@ -59,7 +59,10 @@
+                 }
+             }
+             assets=found
+-            available=newest(found.values,BuildConfig.VERSION_CODE)
++            available=newest(found.values,BuildConfig.VERSION_CODE)?.let { release ->
++                val arm=release.apk.removeSuffix(".apk")+"-arm64.apk"
++                if(android.os.Build.SUPPORTED_ABIS.firstOrNull()=="arm64-v8a" && arm in found.values) release.copy(apk=arm) else release
++            }
+             if(fallback!=null && fallback.code>(available?.code?:BuildConfig.VERSION_CODE)){
+                 available=Release(fallback.code,fallback.version,UPDATES+fallback.sha+".gz",fallback)
+             }
 --- a/studio/src/main/java/tools/fmc/companion/Watch.kt
 +++ b/studio/src/main/java/tools/fmc/companion/Watch.kt
-@@ -234,6 +234,7 @@
+@@ -229,11 +229,13 @@
+             val saved = store["stock-$watch"]?.let(::hexOrNull) ?: throw UploadError.AuthFailed
+             session.authenticate(saved)
+         } catch (e: Exception) {
+-            if (!bind || e !is UploadError.AuthFailed && e !is WireError.Timeout) throw e
++            // A timeout is a transport failure, never evidence of an invalid pairing.
++            if (!bind || e !is UploadError.AuthFailed) throw e
+             // no key yet, or the watch was bound again since (Nothing X, a reset): bind, as the site does
              val k1 = session.pair(hexOrNull(secret) ?: ByteArray(0))
              store["stock-$watch"] = k1.hex()
          }
