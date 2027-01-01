@@ -1,0 +1,725 @@
+diff --git a/firmwares/fmc/wp2-stub/src/main.rs b/firmwares/fmc/wp2-stub/src/main.rs
+index 13f2be0..8d49374 100644
+--- a/firmwares/fmc/wp2-stub/src/main.rs
++++ b/firmwares/fmc/wp2-stub/src/main.rs
+@@ -1,8 +1,29 @@
+ #![no_std]
+ #![no_main]
+-
+-use wp2_stub::StubHeader;
+-
++use wp2_stub::{applist,settings,StubHeader};
++const KEEP:[u8;25]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24];
+ #[unsafe(link_section = ".header")]
+ #[used]
+-static HEADER: StubHeader = wp2_stub::HEADER;
++static HEADER: StubHeader = StubHeader {
++    applist_layout: layout,
++    applist_grid_layout: grid,
++    settings_layout: Some(settings::wp2_settings_layout_hidden),
++    ..wp2_stub::HEADER
++};
++extern "C" fn layout(view: *mut u8) -> i32 {
++    wp2_stub::orbit::seed();
++    let rc = applist::stock_layout(view);
++    if rc == 0 {
++        applist::app_rows(unsafe { *(view.add(0x14) as *const *mut u8) }, &KEEP);
++    }
++    rc
++}
++
++extern "C" fn grid(view: *mut u8) -> i32 {
++    wp2_stub::orbit::seed();
++    let rc = applist::grid_stock_layout(view);
++    if rc == 0 {
++        applist::grid_apps(unsafe { *(view.add(0x14) as *const *mut u8) }, &KEEP);
++    }
++    rc
++}
+diff --git a/fw/wp2-core/src/cards.rs b/fw/wp2-core/src/cards.rs
+index 15d6247..cf3d044 100644
+--- a/fw/wp2-core/src/cards.rs
++++ b/fw/wp2-core/src/cards.rs
+@@ -122,7 +122,7 @@ pub fn turn(msg: u32, view_id: u32, owner: Option<u32>, face_app: u8) -> Turn {
+     let beside = |v: u32| page_or_face(v, face_app).is_some();
+     let other = owner != Some(view_id);
+     match msg {
+-        PRELOAD if owner == Some(FACE_VIEW as u32) && page_slot(&WP2, view_id).is_some() => Turn::Park,
++        PRELOAD if other && owner.is_some_and(beside) && page_slot(&WP2, view_id).is_some() => Turn::Park,
+         PRELOAD => Turn::Pass,
+         FOCUS if other && beside(view_id) && owner.is_none_or(beside) => Turn::Load,
+         _ if other && owner.is_some() => Turn::Ignore,
+@@ -249,18 +249,15 @@ pub fn toggle_widget(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
+     Ok(true)
+ }
+ 
+-/// Makes the app the page next to the face (the first card, on the Watch 3 Pro the last; another app's page goes,
+-/// one loader runs one app), or removes it. Ok(true) = now shown.
++/// A page is keyed by slot. Preserve every other page, widget and wrap byte.
+ pub fn toggle_page(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
+-    let was = has_page(f, c, slot);
+-    while let Some(i) = page_at(f, c) {
+-        remove(f, c, i);
+-    }
+-    if was {
++    if slot >= f.slots { return Err(Full); }
++    if let Some(i) = page_index(f, c, slot) {
++        remove(f,c,i);
+         return Ok(false);
+     }
+     let n = len(f, c);
+-    if n == ENTRIES {
++    if full(f,c) {
+         return Err(Full);
+     }
+     let e = insert(f, c, if f.near_face_last { n } else { 0 });
+@@ -269,6 +266,18 @@ pub fn toggle_page(f: &Fmt, c: &mut [u8], slot: u8) -> Result<bool, Full> {
+     Ok(true)
+ }
+ 
++pub fn page_index(f:&Fmt,c:&[u8],slot:u8)->Option<usize>{
++    (0..len(f,c)).find(|&i|view(f,c,i)==Some(f.page_view+u16::from(slot)))
++}
++pub fn shift_page(f:&Fmt,c:&mut [u8],slot:u8,later:bool)->bool {
++    let Some(i)=page_index(f,c,slot) else{return false};
++    let j=if later {i+1} else {i.wrapping_sub(1)};
++    if j>=len(f,c){return false}
++    for k in 0..f.entry {c.swap(i*f.entry+k,j*f.entry+k);}
++    true
++}
++pub fn full(f:&Fmt,c:&[u8])->bool{len(f,c)>=if f.page_view==WP2.page_view {7}else{ENTRIES}}
++
+ /// Drops the app's widget and page (the app is deleted). True if anything changed.
+ pub fn forget(f: &Fmt, c: &mut [u8], slot: u8) -> bool {
+     let mut changed = false;
+@@ -382,21 +391,43 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn one_page_app_first() {
++    fn pages_preserve_siblings() {
+         let f = &WP2;
+         let mut c = cards(&[&[WIDGETS, 0, 1, 0x40, 0]]);
+         assert_eq!(toggle_page(f, &mut c, 3), Ok(true));
+         assert_eq!(&c[..4], &[VIEW, 0, 0xFB, 0]);
+         assert_eq!(&c[12..17], &[WIDGETS, 0, 1, 0x40, 0]);
+         assert_eq!(toggle_page(f, &mut c, 1), Ok(true));
+-        assert_eq!(&c[..4], &[VIEW, 0, 0xF9, 0], "the other app's page goes");
+-        assert_eq!(len(f, &c), 2);
+-        assert!(has_page(f, &c, 1) && !has_page(f, &c, 3));
+-        assert_eq!(toggle_page(f, &mut c, 1), Ok(false));
++        assert_eq!(len(f,&c),3);
++        assert!(has_page(f,&c,1) && has_page(f,&c,3));
++        assert!(!shift_page(f,&mut c,1,false));
++        assert!(shift_page(f,&mut c,1,true));
++        assert_eq!(page_index(f,&c,1),Some(1));
++        assert_eq!(toggle_page(f,&mut c,1),Ok(false));
++        assert!(has_page(f,&c,3));
++        assert!(forget(f,&mut c,3));
+         assert_eq!(&c[..5], &[WIDGETS, 0, 1, 0x40, 0]);
+         assert_eq!(len(f, &c), 1);
+     }
+ 
++    #[test]
++    fn orbit_limit_and_wrap() {
++        let f=&WP2;
++        let mut c=cards(&[]);
++        c[96]=1;
++        for i in 0..7 {assert_eq!(toggle_page(f,&mut c,i),Ok(true));}
++        let saved=c;
++        assert_eq!(toggle_page(f,&mut c,9),Err(Full));
++        assert_eq!(c,saved);
++        assert!(shift_page(f,&mut c,6,true));
++        assert_eq!(c[96],1);
++        assert!(forget(f,&mut c,4));
++        assert_eq!(len(f,&c),6);
++        assert_eq!(toggle_page(f,&mut c,23),Ok(true));
++        assert_eq!(page_index(f,&c,23),Some(0));
++        assert_eq!(turn(PRELOAD,0x109,Some(0xf8),crate::layout::NO_FACE),Turn::Park);
++    }
++
+     #[test]
+     fn full_list_and_forget() {
+         let f = &WP2;
+diff --git a/fw/wp2-core/src/layout.rs b/fw/wp2-core/src/layout.rs
+index d963ea9..5131976 100644
+--- a/fw/wp2-core/src/layout.rs
++++ b/fw/wp2-core/src/layout.rs
+@@ -434,6 +434,7 @@ pub struct StubRam {
+     // since the connect
+     pub last_bas_ps: u16,
+     pub last_hfp_bat: u8,
++    pub vela_wake: u8,
+     // stub 45 (alarm.rs view_gone): a bit per slot whose due alarm opened its app a second time already
+     pub alarm_again: u32,
+     // stub 46 (fw/wp2-stub/src/ongoing.rs): its `extern "C" fn(slot, total, left, kind) -> i32`, ui_service only, 0 on
+diff --git a/fw/wp2-core/src/wfproc.rs b/fw/wp2-core/src/wfproc.rs
+index 3c2a51c..8ce94d2 100644
+--- a/fw/wp2-core/src/wfproc.rs
++++ b/fw/wp2-core/src/wfproc.rs
+@@ -116,7 +116,7 @@ fn word(d: &[u8], at: usize) -> u32 {
+ }
+ 
+ /// This hour and the next three as the stock weather card reads them (0x100ACB20).
+-fn hours(d: &[u8; WEATHER_LEN], hour: u8, linked: bool) -> [Option<(i32, u8)>; 4] {
++pub fn hours(d: &[u8; WEATHER_LEN], hour: u8, linked: bool) -> [Option<(i32, u8)>; 4] {
+     let mut out = [None; 4];
+     if usize::from(hour) >= HOURS || hour < d[2] || !(linked || d[0x158] != 0) {
+         return out;
+diff --git a/fw/wp2-loader/src/main.rs b/fw/wp2-loader/src/main.rs
+index 716d45b..c26e9fb 100644
+--- a/fw/wp2-loader/src/main.rs
++++ b/fw/wp2-loader/src/main.rs
+@@ -534,7 +534,7 @@ mod view {
+     // the app's page (view 0xF8 + slot) or the face (view 0x10): start it at once, the stock pauses it (DEFOCUS) while
+     // the page is away. An app that declared neither, or no app, leaves the menu
+     fn launch_page(m: &mut Menu, slot: u8) {
+-        let Some(row) = m.entries.iter().position(|e| e.is_some_and(|e| e.slot == slot && e.features & (F_PAGE | F_FACE) != 0))
++        let Some(row) = m.entries.iter().position(|e| e.is_some_and(|e| e.slot == slot && (!is_face(crate::plat::stub_ram().loader_view as u32) || e.features & F_FACE != 0)))
+         else {
+             return;
+         };
+@@ -582,7 +582,7 @@ mod view {
+         let Some(entry) = m.entries.get(row).copied().flatten() else { return };
+         let at = |ask: u8| usize::from(ask) << 8 | row;
+         let r = |glyph, title, state, on, ask| SheetRow { glyph, title, state, on, data: at(ask) };
+-        let mut b = [r(Glyph::None, b"", b"", false, 0); 6];
++        let mut b = [r(Glyph::None, b"", b"", false, 0); 8];
+         let mut n = 0;
+         #[cfg(not(feature = "wp3"))]
+         let hide = if m.hidden {
+@@ -604,10 +604,22 @@ mod view {
+                 b[n] = r(Glyph::Widget, b"Widget", if on { b"On the cards" } else { b"Add to the cards" }, on, ASK_WIDGET);
+                 n += 1;
+             }
+-            if entry.features & F_PAGE != 0 {
++            if entry.slot < f.slots {
+                 let on = has_page(f, &c, entry.slot);
+-                b[n] = r(Glyph::Page, b"Page", if on { b"Next to the face" } else { b"Add next to the face" }, on, ASK_PAGE);
+-                n += 1;
++                if on {
++                    b[n] = r(Glyph::Page,b"Remove page",b"Keep the app installed",true,ASK_PAGE);
++                    n+=1;
++                    b[n]=r(Glyph::Page,b"Move earlier",b"Toward the clock",false,8);
++                    n+=1;
++                    b[n]=r(Glyph::Page,b"Move later",b"Away from the clock",false,9);
++                    n+=1;
++                } else if wp2_core::cards::full(f,&c) {
++                    b[n]=r(Glyph::Page,b"Pages full",b"Remove a page first",false,ASK_CLOSE);
++                    n+=1;
++                } else {
++                    b[n]=r(Glyph::Page,b"Add page",b"Full screen by the clock",false,ASK_PAGE);
++                    n+=1;
++                }
+             }
+         }
+         #[cfg(not(feature = "wp3"))] if entry.features & F_FACE != 0 {
+@@ -696,6 +708,10 @@ mod view {
+                 cards::edit(model, |f, c| cards::toggle_widget(f, c, entry.slot).is_ok());
+                 return crate::cards_to_nor();
+             }
++            8 | 9 if cards_here() => {
++                cards::edit(model, |f,c| cards::shift_page(f,c,entry.slot,answer==9));
++                return crate::cards_to_nor();
++            }
+             ASK_PAGE if cards_here() => {
+                 #[cfg(not(feature = "wp3"))]
+                 fs::unlink(crate::crash::guard::path(false)); // picked again: a new chance after a crash
+diff --git a/fw/wp2-stub/src/alarm.rs b/fw/wp2-stub/src/alarm.rs
+index c9336e8..039f3ff 100644
+--- a/fw/wp2-stub/src/alarm.rs
++++ b/fw/wp2-stub/src/alarm.rs
+@@ -130,7 +130,7 @@ fn utc() -> u32 {
+ }
+ 
+ // the stock finds the entry by its process fn and starts it anew, which also plans the next wake
+-fn arm() {
++pub(crate) fn arm() {
+     let register: extern "C" fn(*const Ops, u32, u32) -> i32 = unsafe { transmute(REGISTER) };
+     register(&OPS, 0, 0);
+ }
+@@ -184,6 +184,7 @@ fn ring(slot: u8, now: u32) {
+         return;
+     }
+     ram.launch = slot + 1;
++    if ram.vela_wake == slot + 1 {ram.vela_wake = 0; ram.launch |= wp2_core::layout::LAUNCH_BACK;}
+     let open: extern "C" fn(u32, u32) -> i32 = unsafe { transmute(OPEN_VIEW) };
+     open(VIEW_ID.into(), 0);
+ }
+diff --git a/fw/wp2-stub/src/applist.rs b/fw/wp2-stub/src/applist.rs
+index f546e80..27ace6e 100644
+--- a/fw/wp2-stub/src/applist.rs
++++ b/fw/wp2-stub/src/applist.rs
+@@ -170,34 +170,7 @@ pub fn app_rows(data: *mut u8, keep: &[u8]) {
+     if cont.is_null() {
+         return;
+     }
+-    let mut first: Obj = core::ptr::null_mut();
+-    let hide = hidden::read();
+-    for slot in slots(hide) {
+-        if let Some(row) = app_row(cont, data, slot) {
+-            first = if first.is_null() { row } else { first };
+-        }
+-    }
+-    let mut hidden = [0u8; ROWS as usize];
+-    let mut n = 0;
+-    let shown = shown(keep, hide);
+-    for i in 0..ROWS {
+-        let row = stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(cont, i.into());
+-        if shown(i) {
+-            stock_long_press(row, i);
+-            continue;
+-        }
+-        stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ())(row, HIDDEN);
+-        hidden[n] = i;
+-        n += 1;
+-    }
+-    if first.is_null() {
+-        // no app: the first kept stock row goes to the top
+-        let Some(top) = (0..ROWS).find(|&i| shown(i)) else { return };
+-        first = stock!(OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(cont, top.into());
+-        hidden[n] = top;
+-        n += 1;
+-    }
+-    chain(cont, first, &hidden[..n]);
++    grouped(data,cont,keep,false);
+ }
+ 
+ // the name after the image block's descriptor: TextRec, then the NUL-terminated name
+@@ -273,9 +246,22 @@ fn app_icon(slot: u8) -> Option<(*mut u8, *const ImgDsc, *const TextRec)> {
+     fs::close(&mut file);
+     let (h, (block, dsc, extra)) = made?;
+     let len = h.name.iter().position(|&b| b == 0).unwrap_or(h.name.len());
++    // Friendly captions only. Leave package identifiers untouched.
++    let caption: &[u8] = match &h.name[..len] {
++        b"orbit-home" => b"Orbit Home",
++        b"orbit-player" => b"Orbit Music",
++        b"vela-nav" => b"OrbitRide",
++        b"livetype" => b"LiveType",
++        b"nanoprobe" => b"NanoProbe",
++        b"loom" => b"Loom",
++        b"pulse" => b"Pulse",
++        b"rambler" => b"Rambler",
++        raw => raw,
++    };
++    let len = caption.len();
+     unsafe {
+         let name = extra.add(NAME_AT);
+-        core::ptr::copy_nonoverlapping(h.name.as_ptr(), name, len);
++        core::ptr::copy_nonoverlapping(caption.as_ptr(), name, len);
+         *name.add(len) = 0;
+         (extra as *mut TextRec).write(TextRec { text: name, zero: 0 });
+     }
+@@ -322,25 +308,7 @@ pub extern "C" fn wp2_applist_grid(view: *mut u8) -> i32 {
+ /// index is in `keep`; of both only what the user did not hide. Without the stock icons built, the grid stays stock.
+ pub fn grid_apps(data: *mut u8, keep: &[u8]) {
+     let cont = grid_container(data);
+-    let mut ours: [Obj; SLOTS as usize] = [core::ptr::null_mut(); SLOTS as usize];
+-    let mut n = 0;
+-    let hide = hidden::read();
+-    for slot in slots(hide) {
+-        if let Some(img) = app_icon(slot).and_then(|(block, dsc, _)| grid_icon(cont, block, dsc, open_app, app_user(slot))) {
+-            long_press(img, slot);
+-            ours[n] = img;
+-            n += 1;
+-        }
+-    }
+-    if cont.is_null() {
+-        return;
+-    }
+-    let shown = shown(keep, hide);
+-    let objs = unsafe { *(data.add(G_OBJS) as *const *mut Obj) };
+-    for i in (0..ROWS).filter(|&i| shown(i)) {
+-        stock_long_press(unsafe { *objs.add(i.into()) }, i);
+-    }
+-    grid(data, cont, &ours[..n], shown);
++    if !cont.is_null(){grouped(data,cont,keep,true);}
+ }
+ 
+ /// The grid's container when the stock layout built all its icons, else NULL (then nothing gets created).
+@@ -370,57 +338,114 @@ fn grid_icon(cont: Obj, block: *mut u8, dsc: *const ImgDsc, click: extern "C" fn
+ 
+ /// Lays the grid out again from the top: `ours`, then the stock icons `keep` takes, in a new icon array (the view's
+ /// unload frees it like the stock one); every other stock icon is hidden.
+-fn grid(data: *mut u8, cont: Obj, ours: &[Obj], keep: impl Fn(u8) -> bool) {
+-    let add_flag = stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ());
+-    let old = unsafe { *(data.add(G_OBJS) as *const *mut Obj) };
+-    let total = ours.len() + (0..ROWS).filter(|&i| keep(i)).count();
+-    // one more for the neighbour the scroll handler reads after a last icon on the left
+-    let objs = stock!(STOCK_ALLOC, fn(u32) -> *mut Obj)(4 * (total as u32 + 1));
+-    if objs.is_null() {
+-        ours.iter().for_each(|&o| add_flag(o, HIDDEN));
+-        return;
++// The icon owns this state. The stock rows and their callbacks remain alive.
++struct Folder {
++    data:Obj, cont:Obj, grid:bool, open:bool,
++    entries:[Obj;50], count:usize, health_start:usize, pad:Obj,
++}
++static HEALTH: TextRec=TextRec{text:b"Health\0".as_ptr(),zero:0};
++static BACK: TextRec=TextRec{text:b"All apps\0".as_ptr(),zero:0};
++fn health(i:u8)->bool{i<=8 || i==15}
++
++fn grouped(data:Obj,cont:Obj,keep:&[u8],grid:bool){
++    let Some((block,dsc,extra))=image_block_extra(ICON,size_of::<Folder>(),|px|{
++        draw_icon(px);
++        for p in px.chunks_exact_mut(3){
++            if u16::from_le_bytes([p[0],p[1]])==CIRCLE {p[0]=0x89;p[1]=0xf9;}
++        }
++        true
++    }) else{return};
++    let top=if grid{grid_icon(cont,block,dsc,folder_click,extra)}
++            else{new_row(cont,data,block,dsc,&HEALTH,folder_click,extra)};
++    let Some(top)=top else{return};
++    let ptr=extra as *mut Folder;
++    unsafe{ptr.write(Folder{data,cont,grid,open:false,entries:[top;50],count:1,health_start:1,pad:top})}
++    let f=unsafe{&mut *ptr};
++    let hide=hidden::read();
++    let shown=shown(keep,hide);
++    let old=if grid{unsafe{*(data.add(G_OBJS) as *const *mut Obj)}}else{core::ptr::null_mut()};
++    if grid{
++        let arr=stock!(STOCK_ALLOC,fn(u32)->*mut Obj)(51*4);
++        if arr.is_null(){stock!(OBJ_ADD_FLAG,fn(Obj,u32)->())(top,HIDDEN);return}
++        unsafe{*(data.add(G_GAP) as *mut i32)=0;*(data.add(G_OBJS) as *mut *mut Obj)=arr;}
++        let pad=stock!(OBJ_CREATE,fn(Obj)->Obj)(cont);
++        if !pad.is_null(){stock!(OBJ_ADD_FLAG,fn(Obj,u32)->())(pad,HIDDEN);f.pad=pad;}
+     }
+-    let (w, pitch, x0, gap) = unsafe {
+-        let w = (*(data.add(4) as *const u32) >> 10 & 0x7FF) as i32;
+-        let h = (*(data.add(6) as *const u16) >> 5) as i32;
+-        (w, h + 0x28, *(data.add(G_X0) as *const i32), *(data.add(G_GAP) as *const i32))
+-    };
+-    let mut n = 0;
+-    let mut place = |o: Obj| {
+-        let (x, y) = grid_pos(n as i32, w, pitch, x0, gap);
+-        stock!(OBJ_SET_POS, fn(Obj, i32, i32) -> ())(o, x, y);
+-        unsafe { *objs.add(n) = o };
+-        n += 1;
+-    };
+-    ours.iter().for_each(|&o| place(o));
+-    for i in 0..ROWS {
+-        let o = unsafe { *old.add(i.into()) };
+-        if keep(i) { place(o) } else { add_flag(o, HIDDEN) }
++    for slot in slots(hide){
++        let obj=if grid{
++            app_icon(slot).and_then(|(b,d,_)|grid_icon(cont,b,d,open_app,app_user(slot)))
++        }else{app_row(cont,data,slot)};
++        if let Some(o)=obj{
++            if grid{long_press(o,slot);}
++            f.entries[f.count]=o;f.count+=1;
++        }
+     }
+-    if n % 3 == 2 {
+-        let pad = stock!(OBJ_CREATE, fn(Obj) -> Obj)(cont);
+-        if !pad.is_null() {
+-            add_flag(pad, HIDDEN);
++    for group in [false,true]{
++        if group{f.health_start=f.count;}
++        for i in (0..ROWS).filter(|&i|health(i)==group){
++            let o=if grid{unsafe{*old.add(i as usize)}}else{stock!(OBJ_GET_CHILD,fn(Obj,i32)->Obj)(cont,i.into())};
++            if !shown(i){stock!(OBJ_ADD_FLAG,fn(Obj,u32)->())(o,HIDDEN);continue}
++            if grid{orbit_tint(data,o,i);}
++            stock_long_press(o,i);
++            f.entries[f.count]=o;f.count+=1;
+         }
+-        unsafe { *objs.add(n) = if pad.is_null() { *objs.add(n - 1) } else { pad } };
+     }
+-    unsafe {
+-        *(data.add(G_OBJS) as *mut *mut Obj) = objs;
+-        *(data.add(G_COUNT) as *mut u32) = n as u32;
++    if grid{
++        stock!(STOCK_FREE,fn(*mut Obj)->())(old);
++        stock!(OBJ_ADD_EVENT_CB,fn(Obj,extern "C" fn(*mut u8),u32,Obj)->Obj)(cont,orbit_scroll,SCROLL,data);
+     }
+-    stock!(STOCK_FREE, fn(*mut Obj) -> ())(old);
+-    stock!(OBJ_UPDATE_LAYOUT, fn(Obj) -> ())(cont);
+-    // the restored scroll position, within what is left of the grid
+-    stock!(OBJ_SCROLL_TO_Y, fn(Obj, i32, u32) -> ())(cont, stock!(OBJ_GET_SCROLL_Y, fn(Obj) -> i32)(cont), 0);
+-    stock!(EVENT_SEND, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, core::ptr::null_mut());
+-}
+-
+-fn grid_pos(i: i32, w: i32, pitch: i32, x0: i32, gap: i32) -> (i32, i32) {
+-    let y = i / 3 * pitch;
+-    match i % 3 {
+-        0 => (x0 + w + gap, y),
+-        1 => (x0, y + pitch / 2),
+-        _ => (x0 + 2 * (w + gap), y + pitch / 2),
++    arrange(f);
++}
++extern "C" fn folder_click(event:Obj){
++    let ptr=stock!(EVENT_GET_USER_DATA,fn(Obj)->Obj)(event);
++    let f=unsafe{&mut *(ptr as *mut Folder)};
++    f.open=!f.open;
++    arrange(f);
++}
++fn arrange(f:&Folder){
++    let mut n=0usize;
++    if !f.grid{
++        let lab=stock!(OBJ_GET_CHILD,fn(Obj,i32)->Obj)(f.entries[0],1);
++        stock!(VLABEL_SET_TEXT,fn(Obj,*const TextRec)->())(lab,if f.open{&BACK}else{&HEALTH});
++    }
++    let arr=if f.grid{unsafe{*(f.data.add(G_OBJS) as *const *mut Obj)}}else{core::ptr::null_mut()};
++    for (i,&o) in f.entries[..f.count].iter().enumerate(){
++        let visible=if i==0{f.count>f.health_start}else{(i>=f.health_start)==f.open};
++        stock!(if visible{wp2_core::stock::LV_OBJ_CLEAR_FLAG}else{OBJ_ADD_FLAG},fn(Obj,u32)->())(o,HIDDEN);
++        if !visible{continue}
++        let (x,y)=if f.grid{
++            unsafe{*arr.add(n)=o};
++            grid_pos(n as i32)
++        }else{(16,80+104*n as i32)};
++        stock!(OBJ_SET_POS,fn(Obj,i32,i32)->())(o,x,y);
++        n+=1;
++    }
++    if f.grid{unsafe{*arr.add(n)=f.pad;*(f.data.add(G_COUNT) as *mut u32)=n as u32;}}
++    stock!(OBJ_UPDATE_LAYOUT,fn(Obj)->())(f.cont);
++    stock!(OBJ_SCROLL_TO_Y,fn(Obj,i32,u32)->())(f.cont,0,0);
++    stock!(EVENT_SEND,fn(Obj,u32,Obj)->u32)(f.cont,SCROLL,core::ptr::null_mut());
++}
++
++fn grid_pos(i: i32) -> (i32, i32) {
++    let j=i%7;
++    let y=i/7*184-52;
++    if j<3{(185+(j-1)*104,y)}else{(29+(j-3)*104,y+92)}
++}
++
++// Recompute icon scale around the viewport centre after the built-in scroll handler.
++extern "C" fn orbit_scroll(e: *mut u8) {
++    let data = stock!(EVENT_GET_USER_DATA, fn(*mut u8) -> Obj)(e);
++    let cont = unsafe { *(data.add(G_CONT) as *const Obj) };
++    let scroll = stock!(OBJ_GET_SCROLL_Y, fn(Obj) -> i32)(cont);
++    let icons = unsafe { *(data.add(G_OBJS) as *const *mut Obj) };
++    let n = unsafe { *(data.add(G_COUNT) as *const u32) };
++    for i in 0..n.min(50) {
++        let o = unsafe { *icons.add(i as usize) };
++        let (x,y) = grid_pos(i as i32);
++        let dx = x - 185;
++        let dy = y - 105 - scroll;
++        let zoom = 266 - ((dx*dx + dy*dy) / 790).min(155);
++        stock!(VIMG_SET_ZOOM, fn(Obj, u32) -> ())(o, zoom as u32);
+     }
+ }
+ 
+@@ -558,3 +583,70 @@ fn isqrt(n: i32) -> i32 {
+     }
+     r as i32
+ }
++// New buffers belong to the grid, never change shared watch resources.
++fn orbit_tint(data: Obj, o: Obj, i: u8) {
++    const COLORS:[u16;25]=[0x7ee0,0xfca0,0xf98a,0x2d7f,0x160d,0x463e,0x726f,0x46fb,0x923f,0x02bf,0x35da,0x1628,0xf98a,0x6b7a,0x257f,0x357f,0xd91a,0xfc60,0x90ff,0xfc60,0x2124,0x321f,0x54dd,0x35e8,0x630e];
++    let src=unsafe{&*(data.add(4+12*i as usize) as *const ImgDsc)};
++    if src.header!=5|(96<<10)|(96<<21) || src.size!=27648 || !(0x38000000..=0x387f9400).contains(&(src.data as usize)) {return}
++    let Some((block,dsc))=image_block(ICON,|dst|{
++        let input=unsafe{core::slice::from_raw_parts(src.data,27648)};
++        let base=COLORS[i as usize];
++        for y in 0..96 {
++            let bg=mix(mix(base,0xffff,3),mix(base,0,3),y/6);
++            for x in 0..96 {
++                let k=((96*y+x)*3) as usize;
++                let v=u16::from_le_bytes([input[k],input[k+1]]);
++                let lum=((v>>5)&63) as i32;
++                let px=mix(bg,0xffff,((lum-11)/3).clamp(0,16));
++                dst[k..k+2].copy_from_slice(&px.to_le_bytes());dst[k+2]=input[k+2];
++            }
++        }
++        true
++    }) else{return};
++    stock!(OBJ_ADD_EVENT_CB,fn(Obj,extern "C" fn(*mut u8),u32,*mut u8)->*mut u8)(o,freed,DELETE,block);
++    stock!(VIMG_SET_SRC,fn(Obj,*const ImgDsc)->())(o,dsc);
++}
++
++fn grid(data: *mut u8, cont: Obj, ours: &[Obj], keep: impl Fn(u8) -> bool) {
++    let add_flag = stock!(OBJ_ADD_FLAG, fn(Obj, u32) -> ());
++    let old = unsafe { *(data.add(G_OBJS) as *const *mut Obj) };
++    let total = ours.len() + (0..ROWS).filter(|&i| keep(i)).count();
++    // one more for the neighbour the scroll handler reads after a last icon on the left
++    let objs = stock!(STOCK_ALLOC, fn(u32) -> *mut Obj)(4 * (total as u32 + 1));
++    if objs.is_null() {
++        ours.iter().for_each(|&o| add_flag(o, HIDDEN));
++        return;
++    }
++    // Disable the stock three-column bend. Keep distance-based zoom.
++    unsafe { *(data.add(G_GAP) as *mut i32) = 0; }
++    let mut n = 0;
++    let mut place = |o: Obj| {
++        let (x, y) = grid_pos(n as i32);
++        stock!(OBJ_SET_POS, fn(Obj, i32, i32) -> ())(o, x, y);
++        unsafe { *objs.add(n) = o };
++        n += 1;
++    };
++    ours.iter().for_each(|&o| place(o));
++    for i in 0..ROWS {
++        let o = unsafe { *old.add(i.into()) };
++        if keep(i) { orbit_tint(data,o,i); place(o) } else { add_flag(o, HIDDEN) }
++    }
++    if n % 3 == 2 {
++        let pad = stock!(OBJ_CREATE, fn(Obj) -> Obj)(cont);
++        if !pad.is_null() {
++            add_flag(pad, HIDDEN);
++        }
++        unsafe { *objs.add(n) = if pad.is_null() { *objs.add(n - 1) } else { pad } };
++    }
++    unsafe {
++        *(data.add(G_OBJS) as *mut *mut Obj) = objs;
++        *(data.add(G_COUNT) as *mut u32) = n as u32;
++    }
++    stock!(STOCK_FREE, fn(*mut Obj) -> ())(old);
++    stock!(OBJ_UPDATE_LAYOUT, fn(Obj) -> ())(cont);
++    stock!(OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, *mut u8) -> *mut u8)(cont, orbit_scroll, SCROLL, data);
++    // the restored scroll position, within what is left of the grid
++    stock!(OBJ_SCROLL_TO_Y, fn(Obj, i32, u32) -> ())(cont, stock!(OBJ_GET_SCROLL_Y, fn(Obj) -> i32)(cont), 0);
++    stock!(EVENT_SEND, fn(Obj, u32, *mut u8) -> u32)(cont, SCROLL, core::ptr::null_mut());
++}
++
+diff --git a/fw/wp2-stub/src/ble.rs b/fw/wp2-stub/src/ble.rs
+index d04cadf..327b4ef 100644
+--- a/fw/wp2-stub/src/ble.rs
++++ b/fw/wp2-stub/src/ble.rs
+@@ -299,6 +299,11 @@ fn on_page(ram: &StubRam) -> bool {
+     ram.loader_active != 0 && page_or_face(u32::from(ram.loader_view), ram.face_app).is_some()
+ }
+ 
++// Ride only sends START when there is no foreground app. The dormant Home page
++// is still resident. Never treat another app or a custom app face as idle.
++fn parked_page(ram:&StubRam)->bool {
++    behind_face(ram) && (0xf8..0x110).contains(&ram.loader_view) && ram.running_slot<crate::SLOTS
++}
+ fn behind_face(ram: &StubRam) -> bool {
+     on_page(ram) && ram.loader_focus == 0
+ }
+@@ -309,9 +314,32 @@ fn status(out: &mut [u8], s: Status) -> usize {
+ }
+ 
+ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY]) -> usize {
++    if c2 == INFO && payload == b"\xfeORB?" {
++        out[..5].copy_from_slice(b"\0ORB6");
++        return 5;
++    }
+     if c2 == INFO || c2 == DELETE {
+         abort(ram); // a host only sends these between transfers, so an open one was abandoned
+     }
++    // Opt-in development build. Do not steal focus or interrupt a transfer.
++    // Only Vela Nav is eligible. No arbitrary package or slot supplied by the phone.
++    if c2 == wp2_core::proto::PING && payload == b"VELA/START/1" {
++        if (ram.loader_active != 0 && !parked_page(ram)) || ram.xfer_state != 0 || ram.chan_mode != 1 {
++            return status(out, Status::Busy);
++        }
++        for slot in 0..crate::SLOTS {
++            if name(&slot_path(slot, false)).starts_with(b"vela-nav\0") {
++                let when = &mut ram.alarms[slot as usize];
++                if *when != 0 {return status(out,Status::Busy)} else {
++                    ram.vela_wake = slot + 1;
++                    *when = crate::alarm::clock().wrapping_add(350) | 1;
++                    crate::alarm::arm();
++                }
++                return status(out, Status::Ok);
++            }
++        }
++        return status(out, Status::NoApp);
++    }
+     match parse(c2, payload, crate::SLOTS) {
+         Err(s) => status(out, s),
+         Ok(Request::Info(slot)) => info(slot, out),
+@@ -351,7 +379,8 @@ fn handle(ram: &mut StubRam, c2: u16, payload: &[u8], out: &mut [u8; MAX_REPLY])
+         }
+         Ok(Request::Msg { slot, data }) => status(out, msg(ram, slot, data)),
+         Ok(Request::Ping) => {
+-            out[..3].copy_from_slice(&[Status::Ok as u8, ram.running_slot, ram.app_flags]);
++            if parked_page(ram){out[..3].copy_from_slice(&[Status::Ok as u8,0xff,0]);}
++            else{out[..3].copy_from_slice(&[Status::Ok as u8, ram.running_slot, ram.app_flags]);}
+             3
+         }
+         Ok(Request::Push { slot, kind, data }) => push(ram, slot, kind, data, out),
+diff --git a/fw/wp2-stub/src/lib.rs b/fw/wp2-stub/src/lib.rs
+index 5924647..13334ea 100644
+--- a/fw/wp2-stub/src/lib.rs
++++ b/fw/wp2-stub/src/lib.rs
+@@ -2,6 +2,7 @@
+ //! The WP2 stub's hooks and modules. A firmware (`firmwares/<name>/wp2-stub`) is a thin binary that puts a
+ //! `StubHeader` in `.header`: `HEADER` as is, or with some hooks replaced by its own.
+ 
++pub mod orbit;
+ pub mod accent;
+ pub mod alarm;
+ pub mod applist;
+diff --git a/fw/wp2-stub/src/view.rs b/fw/wp2-stub/src/view.rs
+index 82bb088..3cd8dd1 100644
+--- a/fw/wp2-stub/src/view.rs
++++ b/fw/wp2-stub/src/view.rs
+@@ -3,7 +3,7 @@ use wp2_core::cards::{turn, Turn, FOCUS, PRELOAD};
+ use wp2_core::heap::{self, RES};
+ use wp2_core::fs;
+ use wp2_core::layout::{slot_path, stub_ram, StubRam, E_NOMEM, FACE_PATH, LOADER_SLOT, NO_FACE};
+-use wp2_core::load::load;
++
+ 
+ const LAYOUT: u32 = 3;
+ const DELETE: u32 = 4;
+@@ -72,6 +72,7 @@ pub extern "C" fn wp2_view_proc(view_id: u32, msg: u32, data: *mut c_void) -> i3
+         return REFUSE;
+     }
+     let rc = loader(ram)(view_id, msg, data);
++    if msg==FOCUS || msg==DEFOCUS || msg==DELETE {crate::orbit::focus(msg==FOCUS);}
+     if msg == DELETE {
+         ram.loader_focus = 0;
+         ram.note_slot = 0; // an app may have written `ncfg` (notes.rs)
+@@ -92,7 +93,7 @@ fn load_loader(ram: &mut StubRam, view_id: u32, data: *mut c_void) -> i32 {
+         ram.note_slot = 0; // its app may have written `ncfg` (notes.rs)
+     }
+     release(ram);
+-    match load(LOADER_SLOT, &mut ram.load_file, &mut ram.load_scratch) {
++    match orbit_loader() {
+         Ok((block, h)) => {
+             ram.loader_block = block as u32;
+             ram.loader_size = h.image_size;
+@@ -174,6 +175,7 @@ pub extern "C" fn wp2_face_presenter(view_id: u32, data: *mut c_void, msg: u32,
+ fn face(view_id: u32, data: *mut c_void, msg: u32, param: *mut c_void) -> i32 {
+     let ram = stub_ram();
+     if msg == PRELOAD {
++        crate::orbit::seed();
+         ram.face_app = face_slot(true);
+     }
+     if ram.face_app != NO_FACE {
+@@ -225,3 +227,25 @@ fn release(ram: &mut StubRam) {
+ pub extern "C" fn wp2_refuse(_view_id: u32, msg: u32, _data: *mut c_void) -> i32 {
+     if msg == PRELOAD { REFUSE } else { 0 }
+ }
++
++// Execute the matching loader from the firmware. The installed FMC file stays
++// untouched so a firmware rollback leaves the original loader in place.
++fn orbit_loader()->Result<(*mut u8,wp2_core::pkg::Header),i32>{
++    use wp2_core::{pkg::*,layout::E_BAD,load::sync_psram};
++    let bytes=include_bytes!("../../../firmwares/orbit/Loader.wp2app");
++    let h=parse_header(bytes[..HEADER_SIZE].try_into().map_err(|_|E_BAD)?).map_err(|_|E_BAD)?;
++    check_slot(&h,LOADER_SLOT).map_err(|_|E_BAD)?;
++    let body=&bytes[HEADER_SIZE..];
++    if file_size(&h) as usize!=bytes.len() || crc32(0,body)!=h.body_crc{return Err(E_BAD)}
++    let block=heap::alloc(RES,h.image_size,8);
++    if block.is_null(){return Err(E_NOMEM)}
++    let (text,relocs)=body.split_at(h.image_size as usize);
++    let dst=unsafe{core::slice::from_raw_parts_mut(block,text.len())};
++    dst.copy_from_slice(text);
++    if relocate(dst,block as u32,relocs,&mut 0).is_err(){
++        unsafe{heap::free(RES,block)};
++        return Err(E_BAD)
++    }
++    sync_psram(block,h.image_size);
++    Ok((block,h))
++}
+diff --git a/src/wp2apps/firmware.py b/src/wp2apps/firmware.py
+index 2873ab6..4d5f522 100644
+--- a/src/wp2apps/firmware.py
++++ b/src/wp2apps/firmware.py
+@@ -583,6 +583,14 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
+     if stub is not None and not reserve:
+         raise ValueError("the stub needs the heap reservation")
+     out = bytearray(app)
++    # Orbit 06 only. Boot clears the type and view/count in cards_store[4]
++    # after loading settings. A blank entry terminates the entire swipe list.
++    # Keep the original property load and the subsequent settings initialization.
++    import os
++    if os.environ.get("ORBIT06_PAGES") == "1":
++        if not _verify or stub is None:
++            raise ValueError("Orbit pages require verified JX402 firmware and stub")
++        put(out, 0x100C6904, bytes.fromhex("84 f8 b8 50 a4 f8 ba 50"), bytes.fromhex("00 bf") * 4)
+     size = struct.unpack_from("<I", out, 0x18)[0]
+     if reserve:
+         for off in HEAP_LITERALS:
