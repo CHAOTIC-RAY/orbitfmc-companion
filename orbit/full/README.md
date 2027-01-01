@@ -1,3 +1,7 @@
+**[Studio 0.11.0 · Ride tab, offline streets, stock Weather and Music 8](Studio11.md)**
+
+The instructions below describe the original 0.10.0 integration.
+
 # Orbit Studio 0.10.0 · OrbitRide integration build
 
 Open **Ride → Open map**. This starts the original Vela map activity in the same Android package. Android Auto and the map share the same navigation session. The phone works without a watch. Allow location when prompted and configure Vela’s own map and guidance settings in the map screen. Some features require connectivity, downloaded data or provider configuration.

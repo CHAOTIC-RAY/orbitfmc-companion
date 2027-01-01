@@ -1,0 +1,576 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -34,8 +34,8 @@
+         // Overridable from CI: -PappVersionCode / -PappVersionName (ci.yml derives them from the
+         // run number: 0.5.<run> / (2000+run)*10 since 2026-09-23 (0.4.<run> until 2026-10-08), the last digit being the chip
+         // type in a per-chip build, see `splits` below). Defaults are local/dev only.
+-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
+-        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 17
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.0"
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         vectorDrawables { useSupportLibrary = true }
+@@ -334,7 +334,7 @@
+                 .firstOrNull { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
+                 ?.identifier ?: return@forEach
+             val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
+-            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 17
+             output.versionCode.set(base + digit)
+         }
+     }
+--- /dev/null
++++ b/app/src/main/java/app/vela/RideMap.kt
+@@ -0,0 +1,127 @@
++package app.vela
++
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.*
++import app.vela.ui.*
++import app.vela.ui.map.MapViewModel
++import app.vela.ui.theme.VelaTheme
++import app.vela.core.data.naming.RoadNameTiles
++import app.vela.core.model.LatLng
++import app.vela.core.model.distanceTo
++import app.vela.device.watch.*
++import tools.fmc.companion.StudioRide
++import kotlinx.coroutines.*
++import kotlin.math.roundToInt
++
++@Composable internal fun RideMap(options:()->Unit){
++    val vm:MapViewModel=androidx.hilt.navigation.compose.hiltViewModel()
++    val view=LocalView.current
++    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
++    val context=view.context
++    var menu by remember { mutableStateOf(false) }
++    var awake by remember { mutableStateOf(false) }
++    var started by remember { mutableStateOf(false) }
++    var initialized by androidx.compose.runtime.saveable.rememberSaveable{ mutableStateOf(false) }
++    DisposableEffect(owner){
++        val observer=LifecycleEventObserver{_,event->
++            if(event==Lifecycle.Event.ON_START){
++                started=true
++                AppVisibility.foreground.value=true
++                Clock24.refresh(context)
++                if(!initialized){vm.openStartView();initialized=true}
++            }else if(event==Lifecycle.Event.ON_STOP){
++                started=false
++                AppVisibility.foreground.value=false
++            }
++        }
++        owner.lifecycle.addObserver(observer)
++        onDispose{owner.lifecycle.removeObserver(observer);AppVisibility.foreground.value=false}
++    }
++    val driving=DrivingMode.on.value
++    val state by vm.state.collectAsState()
++    val free=driving && !state.navigating
++    DisposableEffect(awake,started,free,state.navigating){
++        val old=view.keepScreenOn
++        if(awake && started && (free || state.navigating))view.keepScreenOn=true
++        onDispose{view.keepScreenOn=old}
++    }
++    if(free && started){
++        val scope=rememberCoroutineScope()
++        val roads=remember{CruiseMap(scope)}
++        DisposableEffect(Unit){onDispose{StudioRide.cruising("",false,null)}}
++        val here=state.myLocation?.takeUnless{state.myLocationStale}
++        val miles=Units.imperial.value
++        val speed=here?.let{state.mySpeed}?.takeIf{it.isFinite()}?.let{(it*(if(miles)2.23694 else 3.6)).roundToInt().coerceIn(0,999)}
++        val course=state.myBearing?.takeIf{it.isFinite()}?:0f
++        val label=if(speed==null)"Waiting for GPS" else "$speed "+if(miles)"mph" else "km/h"
++        SideEffect{
++            StudioRide.cruising(label,miles){seq,snap->withContext(Dispatchers.Main.immediate){
++                roads.frames(seq,snap,here,course,label,miles)
++            }}
++        }
++    }
++    Box(Modifier.fillMaxSize()){
++        VelaTheme(darkTheme=true){VelaRoot(vm=vm)}
++        Box(Modifier.align(Alignment.BottomStart).padding(start=10.dp,bottom=10.dp)){
++            FilledTonalButton(onClick={menu=true}){Text("Ride ▾")}
++            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
++                DropdownMenuItem(text={Text(if(driving)"End driving mode" else "Driving mode")},enabled=!state.navigating,
++                    onClick={menu=false;if(driving)vm.leaveDrivingMode() else vm.enterDrivingMode()})
++                DropdownMenuItem(text={Text(if(awake)"Keep phone awake  ✓" else "Keep phone awake")},onClick={awake=!awake;menu=false})
++                DropdownMenuItem(text={Text(if(StudioRide.keepWatchAwake)"Keep watch awake  ✓" else "Keep watch awake")},onClick={StudioRide.keepWatchAwake=!StudioRide.keepWatchAwake;menu=false})
++                DropdownMenuItem(text={Text("Watch & Bluetooth")},onClick={menu=false;options()})
++            }
++        }
++    }
++}
++
++// A frame with zero route points keeps streets and the vehicle independent of a destination.
++internal class CruiseMap(private val scope:CoroutineScope){
++    private var center:LatLng?=null
++    private var job:Job?=null
++    private var id=0
++    private var retry=0L
++    private var parts=listOf<Pair<Char,ByteArray>>()
++    private var index=0
++    private var reset=true
++    private var lastLabel=""
++    fun frames(first:Int,snapshot:Boolean,here:LatLng?,course:Float,label:String,miles:Boolean):List<ByteArray>{
++        val now=android.os.SystemClock.elapsedRealtime()
++        if(here!=null && job?.isActive!=true && now>=retry && (center?.distanceTo(here)?:Double.MAX_VALUE)>=WatchRoads.REFRESH_M){
++            retry=now+15000
++            job=scope.launch {
++                try{
++                    val next=(id+1) and 255
++                    val batch=withContext(Dispatchers.Default){
++                        val lines=RoadNameTiles.linesAlong(WatchRoads.probe(here))?:return@withContext null
++                        WatchRoads.parts(next,WatchRoads.set(here,here,lines))
++                    }?:return@launch
++                    id=next;center=here;parts=batch;reset=true
++                }catch(e:CancellationException){throw e}catch(_:Exception){/* keep the previous streets */}
++            }
++        }
++        val origin=center?:here
++        val p=if(origin!=null && here!=null)WatchDrive.metres(origin,here) else intArrayOf(0,0)
++        var seq=first
++        val out=mutableListOf<ByteArray>()
++        fun part(v:Pair<Char,ByteArray>){out.add(WatchNav.msg(v.first,seq++ and 255,v.second))}
++        val full=reset||snapshot
++        if(full){
++            WatchNav.routeParts(id,emptyList(),origin?.let{WatchDrive.frame(it)}).forEach(::part)
++            index=0;reset=false
++        }
++        repeat(8){if(index<parts.size)part(parts[index++])}
++        if(full||label!=lastLabel){out.add(WatchNav.text(seq++ and 255,label));lastLabel=label}
++        val flags=WatchNav.F_ACTIVE or (if(full)WatchNav.F_SNAPSHOT else 0) or
++            (if(here!=null)WatchNav.F_FIX else 0) or (if(miles)WatchNav.F_IMPERIAL else 0)
++        out.add(WatchNav.state(seq and 255,WatchNav.State(flags,254,0,remainingM=0,remainingS=0,
++            x=p[0],y=p[1],course=(course*65536/360).roundToInt(),progress=0)))
++        return out
++    }
++}
+--- a/app/src/main/java/app/vela/VelaApp.kt
++++ b/app/src/main/java/app/vela/VelaApp.kt
+@@ -87,6 +87,7 @@
+         app.vela.ui.AppTune.install()
+         tools.fmc.companion.initializeStudio(this)
+         super.onCreate()
++        tools.fmc.companion.StudioRide.map = { options -> RideMap(options) }
+         // A build's own data links (a local test server, -PobfManifestUrl= and the like), before
+         // anything fetches. Blank means the compiled default in VelaLinks.
+         app.vela.core.config.VelaLinks.compiled = mapOf(
+--- a/studio/build.gradle.kts
++++ b/studio/build.gradle.kts
+@@ -1,4 +1,6 @@
+ plugins {
++    alias(libs.plugins.kotlin.ksp)
++    alias(libs.plugins.hilt)
+     alias(libs.plugins.android.library)
+     alias(libs.plugins.kotlin.compose)
+ }
+@@ -7,8 +9,8 @@
+     compileSdk = 37
+     defaultConfig {
+         minSdk = 31
+-        buildConfigField("int", "VERSION_CODE", "16")
+-        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
++        buildConfigField("int", "VERSION_CODE", "17")
++        buildConfigField("String", "VERSION_NAME", "\"0.11.0\"")
+     }
+     buildFeatures { compose=true; buildConfig=true }
+     compileOptions {
+@@ -17,6 +19,8 @@
+     }
+ }
+ dependencies {
++    implementation(libs.hilt.android)
++    ksp(libs.hilt.compiler)
+     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
+     implementation("androidx.compose.ui:ui")
+     implementation("androidx.compose.material3:material3")
+--- a/studio/src/main/java/tools/fmc/companion/MainActivity.kt
++++ b/studio/src/main/java/tools/fmc/companion/MainActivity.kt
+@@ -9,6 +9,7 @@
+ import androidx.activity.enableEdgeToEdge
+ import androidx.activity.viewModels
+ 
++@dagger.hilt.android.AndroidEntryPoint
+ class MainActivity : ComponentActivity() {
+     private val model: AppModel by viewModels()
+     private val nav = Nav()
+--- a/studio/src/main/java/tools/fmc/companion/OrbitDevice.kt
++++ b/studio/src/main/java/tools/fmc/companion/OrbitDevice.kt
+@@ -83,12 +83,13 @@
+     Column(Modifier.fillMaxWidth().padding(16.dp)){
+         when(page){
+         "Direct pairing" -> DirectPair(model,start)
++        "Weather" -> WeatherPanel(model,start,id)
+         "Watch calls" -> WatchCalls(prefs.getString("name",null),t,model,start)
+ 
+         "Reminders & quiet hours" -> SchedulePanel()
+         "Software Update" -> Section { OrbitSettings() }
+         "Orbit Music" -> Tile("Orbit Music",when{
+-            !enabled->"Enable playback and volume control for Orbit Music 7."
++            !enabled->"Enable playback and volume control for Orbit Music 8."
+             !access->"Android notification access lets Studio see notifications and control media."
+             session==null->"No media session. Play a song in Spotify on this phone."
+             else->session.packageName+" · "+(if(playing)"Playing" else "Paused")+"\n"+(session.metadata?.description?.title?:"Unknown track")
+--- a/studio/src/main/java/tools/fmc/companion/Ride.kt
++++ b/studio/src/main/java/tools/fmc/companion/Ride.kt
+@@ -78,7 +78,7 @@
+     fun settings(c:Context)=c.getSharedPreferences("ride",0)
+     private fun drive(c:Context,id:String,now:Long):RideDrive? {
+         if(!quiet(c) && settings(c).getString("watch",null)==id){
+-            val current=StudioRide.drive ?: NotificationWatcher.navigation()
++            val current=StudioRide.drive ?: StudioRide.cruise ?: NotificationWatcher.navigation()
+             if(current!=null){cancelTest();return current}
+         }
+         if(testId!=id || now>=until)return null
+@@ -133,7 +133,7 @@
+                     if(old>=0)kLock.withLock {
+                         if(!WatchLink.busy && s.ping().first==old){
+                             if(mapped) {
+-                                // OrbitRide 7 exits on n1X in compact mode. Clear geometry first.
++                                // OrbitRide 8 exits on n1X in compact mode. Clear geometry first.
+                                 val idle=ByteArray(28)
+                                 "n1S".toByteArray().copyInto(idle)
+                                 idle[3]=seq.toByte()
+@@ -159,13 +159,13 @@
+                         if(slot>=0){dismissed=true;slot=-1}
+                         if(dismissed){message="Closed on watch · Open OrbitRide to resume";return@withLock}
+                         if(now<retryAt)return@withLock
+-                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 7";return@withLock}
++                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 8";return@withLock}
+                         attempts++
+                         retryAt=now+5000
+                         val reply=s.call(Cmd.PING,"VELA/START/1".toByteArray(),3000)
+                         message=when(reply.singleOrNull()?.toInt()){
+                             Status.OK.code ->"Start sent · Waiting for watch"
+-                            Status.NO_APP.code ->"Install OrbitRide 7 in Apps"
++                            Status.NO_APP.code ->"Install OrbitRide 8 in Apps"
+                             Status.BUSY.code ->"Watch busy · Return to the clock"
+                             else ->"Auto-open requires Orbit 05 · Open OrbitRide manually"
+                         }
+@@ -176,12 +176,15 @@
+                         val info=s.call(Cmd.INFO,byteArrayOf(running.toByte()),3000)
+                         val header=if(info.size>1 && info.u8(0)==0)parseHeader(info.copyOfRange(1,info.size))else null
+                         if(header?.name!="vela-nav"){message="Another app is open · Return to clock";return@withLock}
+-                        if(header.version<(if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v7 in Apps";return@withLock}
++                        if(header.version<(if(route.key=="orbit-free")8L else if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v8 in Apps";return@withLock}
+                         slot=running;shownAt=0;requested=true
+                     }
+                     val refresh=requested;requested=false
+                     val packets=if(route.music)listOf("M8Y".toByteArray()) else route.ring?.let{listOf(byteArrayOf(67,56)+it)} ?: route.nativeFrames?.invoke(seq,refresh || previous==null) ?: route.cue.frames(seq,route.demo)
+-                    for(data in packets){send(s,running,data);seq=(seq+1) and 255}
++                    for(data in packets){
++                        if(route.nativeFrames!=null && data.size==28 && data[2].toInt()==83 && !StudioRide.keepWatchAwake) data[4]=(data[4].toInt() or 4).toByte()
++                        send(s,running,data);seq=(seq+1) and 255
++                    }
+                     mapped=route.nativeFrames!=null;previous=route.cue;last=now
+                     message=if(shownAt>0 && now-shownAt<15000)"Watch confirmed · "+route.cue.label
+                         else "Sending directions · Waiting for display"
+--- a/studio/src/main/java/tools/fmc/companion/RidePanel.kt
++++ b/studio/src/main/java/tools/fmc/companion/RidePanel.kt
+@@ -11,7 +11,7 @@
+ import kotlinx.coroutines.*
+ 
+ internal fun displayReady(model:AppModel)=model.loader?.let { l->
+-    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=7}
++    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=8}
+ }==true
+ 
+ @Composable internal fun SharedDisplaySetup(model:AppModel){
+@@ -64,7 +64,7 @@
+         !ready->"Phone navigation works independently."
+         !online->"Bridge offline"
+         test||enabled->Ride.message
+-        else->"Ready · Orbit 05 required for auto-open"
++        else->"Ready · Orbit 05 or newer required for auto-open"
+     },Modifier.fillMaxWidth()){
+         SharedDisplaySetup(model)
+         Row(verticalAlignment=Alignment.CenterVertically) {
+--- a/studio/src/main/java/tools/fmc/companion/RpcService.kt
++++ b/studio/src/main/java/tools/fmc/companion/RpcService.kt
+@@ -112,12 +112,14 @@
+             val link = BleLink(this)
+             try {
+                 link.connect()
+-                if(directEnabled(this)) stockAccess.withLock {
++                val direct=if(directEnabled(this)) stockAccess.withLock {
+                     DirectState.message="Authenticating"
+                     val auth=store["stock-${link.watchId}"]?.let(::hexOrNull) ?: error("Pair again")
+                     val stock=StockSession(link)
+                     try {stock.authenticate(auth)} finally {stock.inbox.close()}
+-                }
++                    StockWeather.attach(stock,link.watchId)
++                    stock
++                } else null
+                 val account = "k-${link.watchId}"
+                 val session = kLock.withLock {
+                     try {
+@@ -139,7 +141,8 @@
+                 kotlinx.coroutines.coroutineScope {
+                     val ringer=WatchRing()
+                     val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id,ringer) } else null
+-                    try { listen(session,phone,figos,id,ringer) } finally { ride?.cancel() }
++                    val weather=if(!figos && direct!=null && tools.fmc.companion.wire.watchDevice(link.watchName)=="watch_pro_2") launch { StockWeather.monitor(this@RpcService,id,direct) } else null
++                    try { listen(session,phone,figos,id,ringer) } finally { weather?.cancel();ride?.cancel() }
+                 }
+             } catch (e: CancellationException) {
+                 throw e
+@@ -149,6 +152,7 @@
+                 DevLog.log(this, "link: ${e.message}")
+             } finally {
+                 live = null
++                StockWeather.detach(link)
+                 link.disconnect()
+             }
+             delay(retry);retry=minOf(retry*2,30000L)
+--- /dev/null
++++ b/studio/src/main/java/tools/fmc/companion/StockWeather.kt
+@@ -0,0 +1,135 @@
++package tools.fmc.companion
++
++import android.content.Context
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import java.net.URLEncoder
++import java.time.ZoneId
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import kotlinx.coroutines.*
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.sync.withLock
++import org.json.JSONObject
++import tools.fmc.companion.wire.StockSession
++import kotlin.math.roundToInt
++
++internal fun stockForecast(city:String,json:JSONObject,aqi:Int?):ByteArray {
++    val b=ByteArray(199)
++    val name=city.trim().toByteArray()
++    require(name.isNotEmpty())
++    var n=minOf(31,name.size)
++    while(n<name.size && name[n].toInt() and 192==128)n--
++    name.copyInto(b,111,0,n)
++    fun temp(v:Double)=(v.roundToInt().coerceIn(-100,155)+100).toByte()
++    fun icon(w:Int):Byte=when(w){
++        0->1;1,2->2;3->3;45,48->19;in 95..99->5;in 71..77,85,86->15
++        in 51..57,61,80->7;63,81->8;else->9
++    }.toByte()
++    val now=json.getJSONObject("current")
++    val d=json.getJSONObject("daily")
++    val h=json.getJSONObject("hourly")
++    repeat(7){i->
++        val max=d.getJSONArray("temperature_2m_max").getDouble(i)
++        val min=d.getJSONArray("temperature_2m_min").getDouble(i)
++        b[i*9]=icon(if(i==0)now.getInt("weather_code") else d.getJSONArray("weather_code").getInt(i))
++        b[i*9+1]=temp(if(i==0)now.getDouble("temperature_2m") else (max+min)/2)
++        b[i*9+2]=temp(max)
++        b[i*9+3]=temp(min)
++    }
++    val buf=ByteBuffer.wrap(b)
++    if(aqi!=null && aqi>=0)buf.putShort(5,aqi.coerceAtMost(65535).toShort())
++    repeat(24){i->
++        b[63+i*2]=temp(h.getJSONArray("temperature_2m").getDouble(i))
++        b[64+i*2]=icon(h.getJSONArray("weather_code").getInt(i))
++    }
++    buf.order(ByteOrder.LITTLE_ENDIAN)
++    listOf("sunrise","sunset").forEachIndexed{i,k->buf.putInt(143+i*4,d.optJSONArray(k)?.optLong(0,0L)?.toInt()?:0)}
++    return b
++}
++
++private suspend fun meteo(url:String):JSONObject {
++    val (code,data)=fetch(url,10000)
++    require(code==200)
++    return JSONObject(String(data,Charsets.UTF_8))
++}
++
++internal object StockWeather {
++    private val wake=Channel<Unit>(Channel.CONFLATED)
++    var status by mutableStateOf("")
++    private var active:Pair<String?,StockSession>?=null
++    @Synchronized fun attach(s:StockSession,id:String?) {active=id to s}
++    @Synchronized fun detach(link:Any){if(active?.second?.link===link)active=null}
++    @Synchronized fun renew(id:String,s:StockSession){active?.takeIf{it.first==id}?.second?.key=s.key}
++    fun sync(){status="Waiting for watch";wake.trySend(Unit)}
++    suspend fun monitor(c:Context,id:String,s:StockSession){
++        val prefs=c.getSharedPreferences("forecast-$id",0)
++        var last=0L
++        s.onWeather={if(android.os.SystemClock.elapsedRealtime()-last>300000L)wake.trySend(Unit)}
++        try {
++            while(currentCoroutineContext().isActive){
++                val place=prefs.getString("place",null)
++                if(place==null){wake.receive();continue}
++                var wait=1800000L
++                try {
++                    val p=JSONObject(place)
++                    val url=forecastUrl(p.getDouble("latitude"),p.getDouble("longitude"),ZoneId.systemDefault())
++                        .replace("&hourly=",",sunrise,sunset&hourly=")
++                    status="Getting forecast…"
++                    val data=meteo(url)
++                    val air=try{meteo("https://air-quality-api.open-meteo.com/v1/air-quality?"+url.substringAfter('?').substringBefore("&current")+"&current=us_aqi").getJSONObject("current").getInt("us_aqi")}
++                        catch(e:CancellationException){throw e}catch(_:Exception){null}
++                    val bytes=stockForecast(p.getString("name"),data,air)
++                    stockAccess.withLock {kLock.withLock {
++                        if(!directEnabled(c)||place!=prefs.getString("place",null)||c.getSharedPreferences("orbit-device",0).getString("id",null)!=id)return@withLock
++                        check(!WatchLink.busy)
++                        s.forecast(bytes)
++                        last=android.os.SystemClock.elapsedRealtime()
++                        status="Sent at "+java.time.LocalTime.now().toString().take(5)+(if(air==null)" · AQI unavailable (watch shows 0)" else "")
++                    }}
++                }catch(e:CancellationException){throw e}catch(_:Exception){status="Sync failed. Retrying in 5 min.";wait=300000L}
++                withTimeoutOrNull(wait){wake.receive()}
++            }
++        }finally{s.onWeather=null}
++    }
++}
++
++@Composable internal fun WeatherPanel(model:AppModel,start:()->Unit,id:String?){
++    val c=LocalContext.current
++    if(id==null || !directEnabled(c)){Text("Set up Direct pairing first.");return}
++    val prefs=c.getSharedPreferences("forecast-$id",0)
++    var place by remember(id){mutableStateOf(prefs.getString("place",null))}
++    val scope=rememberCoroutineScope()
++    var q by remember{mutableStateOf("")}
++    var list by remember{mutableStateOf(emptyList<JSONObject>())}
++    var msg by remember{mutableStateOf("")}
++    fun select(p:JSONObject?){
++        place=p?.toString()
++        prefs.edit().putString("place",place).apply()
++        StockWeather.sync()
++        if(p!=null && !model.services)start()
++    }
++    Tile("Weather",place?.let{JSONObject(it).getString("name")+" · "+StockWeather.status}?:"Choose a city",Modifier.fillMaxWidth()){
++        Text("Studio sends the forecast to stock Weather every 30 minutes while connected. Open-Meteo receives city searches and the selected city’s approximate coordinates. Uses phone time.",color=muted)
++        if(place!=null)Row{
++            TextButton({select(JSONObject(place!!))}){Text("Sync now")}
++            TextButton({select(null)}){Text("Turn off")}
++        }
++        TextButton({select(JSONObject().put("name","Malé").put("latitude",4.1755).put("longitude",73.5093))}){Text("Use Malé")}
++        OutlinedTextField(q,{q=it},label={Text("City")},singleLine=true)
++        TextButton({scope.launch{
++            list=emptyList();msg="Searching…"
++            try{
++                val a=meteo("https://geocoding-api.open-meteo.com/v1/search?count=5&name="+URLEncoder.encode(q.trim(),"UTF-8")).optJSONArray("results")
++                list=if(a==null)emptyList() else List(a.length()){a.getJSONObject(it)}
++                msg=if(list.isEmpty())"No matches" else ""
++            }catch(e:CancellationException){throw e}catch(_:Exception){msg="Couldn’t search. Check internet."}
++        }},enabled=q.trim().length>=2 && msg!="Searching…"){Text("Search")}
++        if(msg.isNotBlank())Text(msg)
++        list.forEach{p->TextButton({select(p);list=emptyList()}){Text(listOf("name","admin1","country").map{p.optString(it)}.filter{it.isNotBlank()}.joinToString(", "))}}
++    }
++}
+--- a/studio/src/main/java/tools/fmc/companion/StudioDesign.kt
++++ b/studio/src/main/java/tools/fmc/companion/StudioDesign.kt
+@@ -77,10 +77,10 @@
+     Text("Explore faces",fontWeight=FontWeight.Bold,fontSize=21.sp)
+ }
+ 
+-private val features=listOf("Direct pairing","Watch calls","Orbit Music","OrbitRide","Rambler","Reminders & quiet hours","Widgets","Software Update")
++private val features=listOf("Direct pairing","Watch calls","Orbit Music","OrbitRide","Rambler","Reminders & quiet hours","Widgets","Software Update","Weather")
+ @Composable internal fun WatchLinks(query:String,select:(String)->Unit){
+-    val colors=listOf(0xff2582ff,0xff31c765,0xffff355a,0xff3277ed,0xff9543eb,0xffff761a,0xff3da7de,0xff77777e)
+-    val marks=listOf("ᛒ","☎","♫","➤","≋","✓","⁙","↓")
++    val colors=listOf(0xff2582ff,0xff31c765,0xffff355a,0xff3277ed,0xff9543eb,0xffff761a,0xff3da7de,0xff77777e,0xff369dff)
++    val marks=listOf("ᛒ","☎","♫","➤","≋","✓","⁙","↓","☀")
+     val results=features.indices.filter{features[it].contains(query.trim(),true)}
+     if(results.isEmpty())Text("No matching controls",Modifier.padding(20.dp),color=muted)
+     results.chunked(4).forEach{rows->
+--- a/studio/src/main/java/tools/fmc/companion/StudioRide.kt
++++ b/studio/src/main/java/tools/fmc/companion/StudioRide.kt
+@@ -3,6 +3,7 @@
+ import android.content.Context
+ import android.content.Intent
+ import android.Manifest
++import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.layout.*
+@@ -16,6 +17,12 @@
+ 
+ /** All traffic goes through the companion's existing BLE session. */
+ object StudioRide {
++    var keepWatchAwake by mutableStateOf(true)
++    var map: (@Composable (() -> Unit) -> Unit)? = null
++    @Volatile internal var cruise:RideDrive?=null
++    fun cruising(label:String,imperial:Boolean,frames:(suspend (Int,Boolean)->List<ByteArray>)?){
++        cruise=frames?.let{RideDrive("orbit-free",RideCue(label,0,0,imperial),nativeFrames=it)}
++    }
+     @Volatile internal var drive:RideDrive?=null
+     @Volatile private var sequence=0L
+     fun stop(){drive=null}
+@@ -30,23 +37,23 @@
+ class StudioFileProvider:androidx.core.content.FileProvider()
+ 
+ @Composable internal fun RideScreen(model:AppModel){
+-    val c=LocalContext.current
++    var settings by rememberSaveable{mutableStateOf(false)}
++    val show=StudioRide.map
++    if(show==null){Text("Map unavailable");return}
++    Box(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.systemBars)){show{settings=true}}
++    if(settings) RideOptions(model){settings=false}
++}
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable private fun RideOptions(model:AppModel,close:()->Unit){
+     val now=Tick()
+     val notify=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){model.switchServices(true)}
+     val start=withBluetooth{notify.launch(Manifest.permission.POST_NOTIFICATIONS)}
+-    val drive=StudioRide.drive
+-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+-        item { Text("OrbitRide",fontSize=32.sp,fontWeight=FontWeight.Bold) }
+-        item {
+-            Tile(drive?.cue?.label?.ifBlank{"Navigating"}?:"Explore the map",
+-                 drive?.cue?.let{"${it.meters} m · Guidance active"}?:"Search places, plan a route or download offline maps.",Modifier.fillMaxWidth()){
+-                Spacer(Modifier.height(14.dp))
+-                Button({c.openOrbit(Intent().setClassName(c,"app.vela.MainActivity").addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))},Modifier.fillMaxWidth()){
+-                    Text(if(drive!=null)"Resume navigation" else "Open map")
+-                }
+-            }
++    ModalBottomSheet(onDismissRequest=close){
++        LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
++            item {Text("OrbitRide",fontSize=28.sp,fontWeight=FontWeight.Bold)}
++            item {RidePanel(model,start,now)}
++            item {Text("Nearby streets come from your downloaded basemap when available. Keep Bluetooth connected for live position and street updates.",color=muted)}
+         }
+-        item {RidePanel(model,start,now)}
+-        item {Text("Navigation powered by Vela · Map and routing services use Vela’s privacy settings.",color=muted,fontSize=13.sp)}
+     }
+ }
+--- a/studio/src/main/java/tools/fmc/companion/Watch.kt
++++ b/studio/src/main/java/tools/fmc/companion/Watch.kt
+@@ -234,6 +234,7 @@
+             val k1 = session.pair(hexOrNull(secret) ?: ByteArray(0))
+             store["stock-$watch"] = k1.hex()
+         }
++        if(watch!=null) StockWeather.renew(watch,session)
+         return body(session, link)
+     } finally {
+         WatchLink.using.decrementAndGet()
+--- a/studio/src/main/java/tools/fmc/companion/wire/Stock.kt
++++ b/studio/src/main/java/tools/fmc/companion/wire/Stock.kt
+@@ -200,6 +200,11 @@
+ 
+ /** One stock session over the GATT link: auth on fff2 (replies on fff1), the upload on ffe1 (replies on ffe2). */
+ class StockSession(internal val link: Link, internal val mtu: Int = 180, key: ByteArray? = null) {
++    @Volatile internal var onWeather:(()->Unit)?=null
++    internal suspend fun forecast(bytes:ByteArray){
++        require(bytes.size==199)
++        link.write(Uuid.CMD_WRITE,stockFrames(0xFFFF906BL,bytes,key,244).single())
++    }
+     @Volatile internal var key: ByteArray? = key
+     private val parser = StockParser()
+     internal val inbox = Queue<Pair<Long, ByteArray>>(Queue.UNLIMITED)
+@@ -229,6 +234,7 @@
+             return
+         } ?: return
+         // a set's ack is a055 with the single byte 00
++        if(got.first==0xFFFFA06BL) onWeather?.invoke()
+         if (got.first == StockCmd.WF_INSTALLED) DialList.of(got.second)?.let { dials = it }
+         inbox.trySend(got)
+     }
