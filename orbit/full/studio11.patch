@@ -6,8 +6,8 @@
          // type in a per-chip build, see `splits` below). Defaults are local/dev only.
 -        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
 -        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
-+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 19
-+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.11.2"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 20
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.12.0"
  
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          vectorDrawables { useSupportLibrary = true }
@@ -16,7 +16,7 @@
                  ?.identifier ?: return@forEach
              val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
 -            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
-+            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 19
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 20
              output.versionCode.set(base + digit)
          }
      }
@@ -249,8 +249,8 @@
          minSdk = 31
 -        buildConfigField("int", "VERSION_CODE", "16")
 -        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
-+        buildConfigField("int", "VERSION_CODE", "19")
-+        buildConfigField("String", "VERSION_NAME", "\"0.11.2\"")
++        buildConfigField("int", "VERSION_CODE", "20")
++        buildConfigField("String", "VERSION_NAME", "\"0.12.0\"")
      }
      buildFeatures { compose=true; buildConfig=true }
      compileOptions {
@@ -263,21 +263,6 @@
      implementation(platform("androidx.compose:compose-bom:2025.12.01"))
      implementation("androidx.compose.ui:ui")
      implementation("androidx.compose.material3:material3")
---- a/studio/src/main/java/tools/fmc/companion/Apps.kt
-+++ b/studio/src/main/java/tools/fmc/companion/Apps.kt
-@@ -1063,6 +1063,12 @@
- 
-     /** A .wp2app picked on the phone (a cmf-watch-sdk build, say): installs as a store package does, into its own
-      *  slot else the first free one; a loader package goes to slot 0xFF. */
-+    suspend fun installLocal(context:Context,model:AppModel,data:ByteArray){
-+        check(parseHeader(data)?.name=="orbit-local" && progress.isEmpty())
-+        error=null
-+        install(context,model,"orbit-local","Orbit Local",null){data}
-+    }
-+
-     suspend fun installFile(context: Context, model: AppModel, uri: Uri) {
-         // ponytail: reads the whole file before the header check; a huge non-package file costs memory, not harm
-         val pkg = runCatching { withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } }.getOrNull()
 --- /dev/null
 +++ b/studio/src/main/java/tools/fmc/companion/AreaPanel.kt
 @@ -0,0 +1,94 @@
@@ -313,11 +298,11 @@
 +        if(!busy && map!=null)scope.launch{
 +            busy=true;sending=true;status="Sending over Bluetooth…"
 +            try{
-+                val data=withContext(Dispatchers.Default){map.pack(c.assets.open("local-template.bin").use{it.readBytes()})}
-+                AppUpdates.installLocal(c,model,data)
-+                status=AppUpdates.error?.message?:"Sent. Open Orbit Local and tap Start GPS. Tap the driving status to stop."
++                val data=withContext(Dispatchers.Default){map.encode()}
++                RpcService.sendRoads(model.loader?.watchId,1,data){status="Saving to OrbitRide · $it%"}
++                status="Saved in OrbitRide. The watch switches to GPS when live directions stop."
 +            }catch(e:CancellationException){throw e}
-+            catch(_:Exception){status="Transfer failed. Check the watch and retry."}
++            catch(e:Exception){status=e.message?:"Transfer failed. Open OrbitRide and retry."}
 +            finally{busy=false;sending=false}
 +        }
 +    }
@@ -342,7 +327,7 @@
 +                    for(r in map.segments)drawLine(when(r.direction){1->Color(0xffc8ff68);2->Color(0xff5ac6ff);else->Color.Gray},pt(r.x,r.y),pt(r.u,r.v),1.6f)
 +                }
 +                Text("${map.segments.size} segments · Green one-way · Blue two-way · Gray unmarked")
-+                Text("Return to the clock. Sending replaces your previous Orbit Local area and leaves Atlas installed. Watch arrows show tagged directions where space allows. Follow posted signs.")
++                Text("Open OrbitRide 9 on the watch or return to the clock. Sending replaces only the selected area. Watch arrows show tagged directions where space allows. Follow posted signs.")
 +            }else if(!osm)Text("Uses a downloaded basemap first. Missing tiles are requested from OpenFreeMap. Go back to reposition the map.") else Text("Download sends the selected bounds to OpenStreetMap’s Overpass API. Studio keeps road lines and direction tags. Go back to reposition the map.")
 +            Text("© OpenStreetMap contributors · ODbL · © OpenMapTiles",color=muted)
 +            if(status.isNotEmpty())Text(status)
@@ -362,7 +347,7 @@
 +                        roads=map;status="";return@launch
 +                    }
 +                    val q=URLEncoder.encode(map.query(),"UTF-8")
-+                    val (code,bytes)=fetch("https://overpass-api.de/api/interpreter?data="+q,35000,6000000,headers=listOf("User-Agent" to "OrbitStudio/0.11.2 (github.com/CHAOTIC-RAY/orbitfmc-companion)"))
++                    val (code,bytes)=fetch("https://overpass-api.de/api/interpreter?data="+q,35000,6000000,headers=listOf("User-Agent" to "OrbitStudio/0.12.0 (github.com/CHAOTIC-RAY/orbitfmc-companion)"))
 +                    if(code!=200) {status="Map service unavailable ($code). Retry later.";return@launch}
 +                    if(bytes.size>6000000){status="Too much data. Try a smaller area.";return@launch}
 +                    withContext(Dispatchers.Default){map.read(JSONObject(String(bytes,Charsets.UTF_8)))}
@@ -377,12 +362,12 @@
 +}
 --- /dev/null
 +++ b/studio/src/main/java/tools/fmc/companion/LocalRoads.kt
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,86 @@
 +package tools.fmc.companion
 +
 +import java.nio.ByteBuffer
 +import java.nio.ByteOrder
-+import java.util.zip.CRC32
++
 +import java.util.Locale
 +import org.json.JSONObject
 +import kotlin.math.*
@@ -454,20 +439,13 @@
 +        }
 +        check(segments.isNotEmpty()){"No mapped roads here. Move the map or widen the area."}
 +    }
-+    fun pack(template:ByteArray):ByteArray{
-+        require(segments.size in 1..6400)
-+        val data=template.copyOf()
++    fun encode():ByteArray{
++        check(segments.size in 1..6400){"Move the map or choose a smaller area."}
++        val data=ByteArray(16+segments.size*9)
 +        val b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-+        val tag="ORBIT-AREA-V001!".toByteArray()
-+        val start=(64..data.size-32-6400*9).single{i->data[i]==tag[0] && tag.indices.all{data[i+it]==tag[it]}}
-+        fun crc(k:Int,n:Int)=CRC32().run{update(data,k,n);value.toInt()}
-+        require(b.getInt(48)==crc(64,data.size-64) && b.getInt(52)==crc(0,52))
-+        require(start+32+6400*9<=64+b.getInt(36))
-+        b.position(start+16)
 +        b.putInt((lat*1e7).roundToInt()).putInt((lon*1e7).roundToInt()).putInt((scale*1e6).roundToInt())
 +        b.putShort(segments.size.toShort()).putShort(width.toShort())
 +        for(s in segments)b.putShort(s.x.toShort()).putShort(s.y.toShort()).putShort(s.u.toShort()).putShort(s.v.toShort()).put(s.direction.toByte())
-+        b.putInt(48,crc(64,data.size-64));b.putInt(52,crc(0,52))
 +        return data
 +    }
 +}
@@ -509,12 +487,21 @@
              if(current!=null){cancelTest();return current}
          }
          if(testId!=id || now>=until)return null
+@@ -118,7 +118,7 @@
+         slot=-1
+         while(currentCoroutineContext().isActive){
+             wait()
+-            if(WatchLink.busy)continue
++            if(WatchLink.busy || RideFiles.sending)continue
+             try {
+                 val now=clock()
+                 val route=source(now)
 @@ -133,7 +133,7 @@
                      if(old>=0)kLock.withLock {
                          if(!WatchLink.busy && s.ping().first==old){
                              if(mapped) {
 -                                // OrbitRide 7 exits on n1X in compact mode. Clear geometry first.
-+                                // OrbitRide 8 exits on n1X in compact mode. Clear geometry first.
++                                // OrbitRide 9 exits on n1X in compact mode. Clear geometry first.
                                  val idle=ByteArray(28)
                                  "n1S".toByteArray().copyInto(idle)
                                  idle[3]=seq.toByte()
@@ -523,14 +510,14 @@
                          if(dismissed){message="Closed on watch · Open OrbitRide to resume";return@withLock}
                          if(now<retryAt)return@withLock
 -                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 7";return@withLock}
-+                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 8";return@withLock}
++                        if(attempts>=3){message="No launch confirmed · Check Orbit 05 and OrbitRide 9";return@withLock}
                          attempts++
                          retryAt=now+5000
                          val reply=s.call(Cmd.PING,"VELA/START/1".toByteArray(),3000)
                          message=when(reply.singleOrNull()?.toInt()){
                              Status.OK.code ->"Start sent · Waiting for watch"
 -                            Status.NO_APP.code ->"Install OrbitRide 7 in Apps"
-+                            Status.NO_APP.code ->"Install OrbitRide 8 in Apps"
++                            Status.NO_APP.code ->"Install OrbitRide 9 in Apps"
                              Status.BUSY.code ->"Watch busy · Return to the clock"
                              else ->"Auto-open requires Orbit 05 · Open OrbitRide manually"
                          }
@@ -539,7 +526,7 @@
                          val header=if(info.size>1 && info.u8(0)==0)parseHeader(info.copyOfRange(1,info.size))else null
                          if(header?.name!="vela-nav"){message="Another app is open · Return to clock";return@withLock}
 -                        if(header.version<(if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v7 in Apps";return@withLock}
-+                        if(header.version<(if(route.key=="orbit-free")8L else if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v8 in Apps";return@withLock}
++                        if(header.version<(if(route.key=="orbit-free")8L else if(route.nativeFrames!=null)7L else if(route.ring!=null || route.music)5L else 4L)){message="Update OrbitRide to v9 in Apps";return@withLock}
                          slot=running;shownAt=0;requested=true
                      }
                      val refresh=requested;requested=false
@@ -552,6 +539,83 @@
                      mapped=route.nativeFrames!=null;previous=route.cue;last=now
                      message=if(shownAt>0 && now-shownAt<15000)"Watch confirmed · "+route.cue.label
                          else "Sending directions · Waiting for display"
+--- /dev/null
++++ b/studio/src/main/java/tools/fmc/companion/RideFiles.kt
+@@ -0,0 +1,74 @@
++package tools.fmc.companion
++
++import kotlinx.coroutines.*
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import tools.fmc.companion.wire.*
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.zip.CRC32
++
++internal object RideFiles {
++    private val lock=Mutex()
++    val sending get()=lock.isLocked
++    private class Transfer(val session:KSession,val slot:Int,val crc:Int){
++        val events=Channel<ByteArray>(8)
++    }
++    @Volatile private var transfer:Transfer?=null
++    fun ack(s:KSession,slot:Int,msg:ByteArray){
++        val t=transfer?:return
++        if(t.session===s && slot==t.slot && msg.size==9 &&
++            ByteBuffer.wrap(msg).order(ByteOrder.LITTLE_ENDIAN).getInt(5)==t.crc)t.events.trySend(msg)
++    }
++    suspend fun send(s:KSession,kind:Int,data:ByteArray,progress:(Int)->Unit){
++        require(kind in 0..1 && data.size in 1..65535)
++        check(lock.tryLock()){"A map transfer is in progress."}
++        try{
++            progress(0)
++            check(!WatchLink.busy && !Ride.testing() && StudioRide.drive==null && StudioRide.cruise==null){"Stop driving and wait for other transfers first."}
++            suspend fun running()=kLock.withLock{s.ping().first}
++            var slot=running()
++            if(slot==255){
++                kLock.withLock{s.call(Cmd.PING,"VELA/START/1".toByteArray(),3000)}
++                for(i in 1..12){delay(450);slot=running();if(slot!=255)break}
++            }
++            check(slot!=255){"Open OrbitRide on the watch and retry."}
++            val info=kLock.withLock{s.call(Cmd.INFO,byteArrayOf(slot.toByte()),3000)}
++            val header=if(info.size>1&&info.u8(0)==0)parseHeader(info.copyOfRange(1,info.size)) else null
++            check(header?.name=="vela-nav" && header.version>=9L){"Install OrbitRide 9 in Apps and open it on the watch."}
++            val crc=CRC32().run{update(data);value.toInt()}
++            val t=Transfer(s,slot,crc)
++            transfer=t
++            suspend fun write(b:ByteArray){
++                for(i in 1..20){
++                    check(!WatchLink.busy){"Another transfer started. Retry."}
++                    val r=kLock.withLock{s.call(Cmd.MSG,byteArrayOf(slot.toByte())+b,3500)}
++                    when(r.singleOrNull()?.toInt()){
++                        Status.OK.code->return
++                        Status.FULL.code,Status.PAUSED.code->delay(100)
++                        else->error("OrbitRide closed or disconnected. Reopen it and retry.")
++                    }
++                }
++                error("Watch busy. Keep OrbitRide open and retry.")
++            }
++            suspend fun confirm(n:Int,code:Int){
++                val b=withTimeoutOrNull(13000){t.events.receive()}?:error("Watch did not confirm the map. Retry.")
++                check(b.u8(2)==code && b.u8(3)+256*b.u8(4)==n){"Watch rejected map. Check storage and update the loader."}
++            }
++            write(ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN).put(byteArrayOf(79,57,0,kind.toByte()))
++                .putShort(data.size.toShort()).putInt(crc).array())
++            confirm(0,1)
++            var n=0
++            while(n<data.size){
++                val next=minOf(n+120,data.size)
++                write(byteArrayOf(79,57,1,n.toByte(),(n shr 8).toByte())+data.copyOfRange(n,next))
++                n=next
++                if(n%1920==0||n==data.size){confirm(n,1);progress(n*99/data.size)}
++            }
++            write(byteArrayOf(79,57,2))
++            confirm(n,2)
++            progress(100)
++        }finally{transfer=null;lock.unlock()}
++    }
++}
 --- a/studio/src/main/java/tools/fmc/companion/RidePanel.kt
 +++ b/studio/src/main/java/tools/fmc/companion/RidePanel.kt
 @@ -11,7 +11,7 @@
@@ -559,7 +623,7 @@
  
  internal fun displayReady(model:AppModel)=model.loader?.let { l->
 -    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=7}
-+    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=8}
++    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=9}
  }==true
  
  @Composable internal fun SharedDisplaySetup(model:AppModel){
@@ -572,6 +636,33 @@
      },Modifier.fillMaxWidth()){
          SharedDisplaySetup(model)
          Row(verticalAlignment=Alignment.CenterVertically) {
+@@ -80,6 +80,26 @@
+                 Text(if(test)"End test" else "Test on watch")
+             }
+             if(!online)TextButton(start){Text("Start bridge")}
++            var saving by remember{mutableStateOf(false)}
++            var info by remember{mutableStateOf("")}
++            val scope=rememberCoroutineScope()
++            val save=withBluetooth{
++                scope.launch{
++                    saving=true
++                    try{
++                        val data=withContext(Dispatchers.IO){c.assets.open("maldives.roads").use{it.readBytes()}}
++                        RpcService.sendRoads(id,0,data){info="Saving Maldives · $it%"}
++                        info="Maldives saved in OrbitRide."
++                    }catch(e:CancellationException){throw e}
++                    catch(e:Exception){info=e.message?:"Transfer interrupted. Retry."}
++                    finally{saving=false}
++                }
++            }
++            TextButton(onClick=save,enabled=online && !saving && AppUpdates.progress.isEmpty()){
++                Text(if(saving)"Sending…" else "Save Maldives to watch")
++            }
++            if(info.isNotEmpty()) Text(info)
++            Text("Keep this screen open while sending. Map data © OpenStreetMap contributors (ODbL) and OpenMapTiles (CC BY 4.0).",color=muted)
+         }
+         if(enabled && !osAllows(c,"media")){
+             Text("OrbitRide works directly. Notification access is optional for mirroring navigation from other apps.",color=muted)
 --- a/studio/src/main/java/tools/fmc/companion/RpcService.kt
 +++ b/studio/src/main/java/tools/fmc/companion/RpcService.kt
 @@ -112,12 +112,14 @@
@@ -591,7 +682,15 @@
                  val account = "k-${link.watchId}"
                  val session = kLock.withLock {
                      try {
-@@ -139,7 +141,8 @@
+@@ -130,6 +132,7 @@
+                 // the watch is back (a restart, a reconnect): the Watch tab and Firmware page read it again
+                 WatchLink.back.tryEmit(Unit)
+                 val figos = kLock.withLock { runsFigos(session) }
++                roadWatch=link.watchId
+                 live = session
+                 if(directEnabled(this))DirectState.message="Connected"
+                 retry=3000L
+@@ -139,7 +142,8 @@
                  kotlinx.coroutines.coroutineScope {
                      val ringer=WatchRing()
                      val ride=if(!figos)launch { Ride.monitor(this@RpcService,session,id,ringer) } else null
@@ -601,7 +700,7 @@
                  }
              } catch (e: CancellationException) {
                  throw e
-@@ -149,6 +152,7 @@
+@@ -149,6 +153,7 @@
                  DevLog.log(this, "link: ${e.message}")
              } finally {
                  live = null
@@ -609,6 +708,44 @@
                  link.disconnect()
              }
              delay(retry);retry=minOf(retry*2,30000L)
+@@ -181,11 +186,23 @@
+                 kLock.withLock { s.ping() } // registers again (a rebooted watch forgets us) and throws on a dead link
+                 continue
+             }
++            if(!figos && m.size==9 && m[0].toInt()==79 && m[1].toInt()==57){
++                RideFiles.ack(s,slot,m);continue
++            }
+             if(!figos && m.size==11 && Ride.owns(slot) && m[0].toInt()==67 && m[1].toInt()==56){
+                 if(kLock.withLock{packageIn(s,slot)}=="vela-nav")ringer.tap(this,watchId,m)
+                 continue
+             }
+-            if (!figos && m.size==3 && m[0].toInt()==110 && m[1].toInt()==49){Ride.event(slot,m);continue}
++            if (!figos && m.size==3 && m[0].toInt()==110 && m[1].toInt()==49){
++                Ride.event(slot,m)
++                if(m[2].toInt()==81 && !Ride.owns(slot) && !RideFiles.sending && !WatchLink.busy){
++                    val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
++                    if(pkg=="vela-nav")kLock.withLock{
++                        s.call(tools.fmc.companion.wire.Cmd.MSG, byteArrayOf(slot.toByte(),79,57,80),2500)
++                    }
++                }
++                continue
++            }
+             if(!figos && m.size==4 && m[0].toInt()==77 && m[1].toInt()==56){
+                 val pkg=names[slot] ?: kLock.withLock{packageIn(s,slot)}?.also{names[slot]=it}
+                 if((pkg=="orbit-player" && Grants(this).of(pkg)["media"]==true && osAllows(this,"media")) || (pkg=="vela-nav" && Ride.owns(slot) && Ride.autoMusic(this,watchId))){
+@@ -366,6 +383,12 @@
+ 
+         /** The session of the running service. */
+         @Volatile private var live: KSession? = null
++        @Volatile private var roadWatch:String?=null
++        internal suspend fun sendRoads(id:String?,kind:Int,data:ByteArray,progress:(Int)->Unit) {
++            val s=checkNotNull(live){"Start the watch bridge and retry."}
++            check(id!=null && id==roadWatch){"Check your connected watch in Apps first."}
++            RideFiles.send(s,kind,data,progress)
++        }
+         fun connected()=live!=null
+         private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+         private var told: Job? = null
 --- /dev/null
 +++ b/studio/src/main/java/tools/fmc/companion/StockWeather.kt
 @@ -0,0 +1,135 @@
@@ -821,7 +958,7 @@
 +        LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
 +            item {Text("OrbitRide",fontSize=28.sp,fontWeight=FontWeight.Bold)}
 +            item {RidePanel(model,start,now)}
-+            item {Text("Nearby streets come from your downloaded basemap when available. Keep Bluetooth connected for live position and street updates.",color=muted)}
++            item {Text("OrbitRide uses watch GPS after 6 seconds without live navigation. Save Maldives here or choose Send area to watch on the Ride map. A selected area takes priority. Offline mode shows streets and speed. Tap Offline to exit.",color=muted)}
          }
 -        item {RidePanel(model,start,now)}
 -        item {Text("Navigation powered by Vela · Map and routing services use Vela’s privacy settings.",color=muted,fontSize=13.sp)}

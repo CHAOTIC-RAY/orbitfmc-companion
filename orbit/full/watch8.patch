@@ -130,7 +130,63 @@
                      continue;
 --- a/VelaNav/src/main.rs
 +++ b/VelaNav/src/main.rs
-@@ -139,6 +139,9 @@
+@@ -11,6 +11,7 @@
+ mod fonts;
+ #[cfg_attr(not(any(target_os = "none", wp2_sim)), allow(dead_code))]
+ mod map;
++mod offline;
+ #[cfg_attr(not(any(target_os = "none", wp2_sim)), allow(dead_code))]
+ mod proto;
+ #[cfg_attr(not(any(target_os = "none", wp2_sim)), allow(dead_code))]
+@@ -50,7 +51,7 @@
+     const GLIDE_STEP: i32 = 4;
+ 
+     // 4 KiB of route: too big for the 8 KiB stack
+-    static mut MODEL: Model = Model::new();
++
+     static mut CACHE: Cache = Cache::new();
+ 
+     /// How long a tapped button waits for the drive to start before it is a button again.
+@@ -89,23 +90,28 @@
+         }
+     }
+ 
+-    fn runs_of<'a>(arena: &'a mut Arena<'static>) -> &'a mut [Run] {
+-        let bytes = arena.as_mut_slice();
+-        // SAFETY: the arena is zeroed, 64-byte aligned and ours; a Run is plain numbers.
+-        unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast(), bytes.len() / size_of::<Run>()) }
+-    }
+-
+     fn main(api: &'static Api) -> i32 {
+         // SAFETY: the app has one thread and this is the only reference.
+-        let m = unsafe { &mut *core::ptr::addr_of_mut!(MODEL) };
++        let required=size_of::<Model>().next_multiple_of(64)+2*crate::offline::SIZE;
++        let Ok(mut arena)=Memory::open(api).and_then(|mem|mem.take(required..=required+view::TAPE_RUNS*size_of::<Run>())) else {
++            view::notice(&mut Screen::Api(api),"Memory busy","Reopen Ride");api.show();api.event(3000);return 0
++        };
++        let (state,rest)=arena.as_mut_slice().split_at_mut(size_of::<Model>().next_multiple_of(64));
++        let m=Model::in_arena(state);
++        let (data,runs)=rest.split_at_mut(2*crate::offline::SIZE);
++        let mut maps=crate::offline::Maps::new(data);
++        let runs=unsafe{core::slice::from_raw_parts_mut(runs.as_mut_ptr().cast::<Run>(),runs.len()/size_of::<Run>())};
++        let boot=api.now();
++        let mut offline=false;
++        let mut bridge:Option<u32>=None;
++        let mut manual=false;
++        let mut ready=false;
++        let mut touched=boot;
+         // SAFETY: as above.
+         let cache = unsafe { &mut *core::ptr::addr_of_mut!(CACHE) };
+         // the time is on every screen of a drive, where the loader's own would lie over it; an older loader has none
+         api.status_bar(false);
+         let mut out = None;
+-        // without room for the tape everything is drawn anew each frame
+-        let bytes = view::TAPE_RUNS * size_of::<Run>();
+-        let mut tape = Memory::open(api).and_then(|m| m.take(bytes..=bytes)).ok();
+         let mut zoom = ZOOM_DEFAULT;
+         let mut want;
+         let mut asked: Option<u32> = None;
+@@ -139,6 +145,9 @@
                  dirty = true;
              }
              if player && !covered{
@@ -140,18 +196,60 @@
                  if now.wrapping_sub(song.since)>7200{return 0}
                  if now.wrapping_sub(song.beat)>=950{
                      api.send(b"M8\0\0");song.beat=now;
-@@ -173,7 +176,7 @@
+@@ -173,7 +182,22 @@
              if let Some((_,ts))=ring {
                  if now.wrapping_sub(ts)>5600 {return 0;}
              }
 -            let on = ring.is_some() || (live && m.state.active());
-+            let on = ring.is_some() || (live && m.state.active() && m.state.flags & 4 == 0);
++            dirty|=maps.tick(api,now);
++            let seen=bridge.is_some_and(|ts|now.wrapping_sub(ts)<STALE_MS);
++            if live || maps.busy() || ring.is_some() || player{manual=false;}
++            let idle=seen && !manual && !live && !maps.busy() && !player && ring.is_none();
++            if ready!=idle{ready=idle;dirty=true;}
++            if offline && maps.gps && !maps.hold && now.wrapping_sub(touched)>60000 {
++                maps.stop(api);return 0;
++            }
++            let fallback=!idle && !live && !player && ring.is_none() && !covered && !maps.busy() &&
++                (manual || heard.is_some() || now.wrapping_sub(boot)>=STALE_MS);
++            if fallback!=offline{
++                offline=fallback;dirty=true;
++                if offline{touched=now;cache.fade=crate::map::Fade::new();maps.start(api);}
++                else{maps.stop(api);maps.failed=false;}
++            }
++            let on = maps.busy() || (maps.gps && maps.hold) || ring.is_some() || (live && m.state.active() && m.state.flags & 4 == 0);
              if on != screen_on && !covered {
                  screen_on = on;
                  api.keep_screen_on(on);
-@@ -234,10 +237,10 @@
+@@ -187,11 +211,13 @@
+             if dirty && wait == 0 {
+                 let clock = api.time().map(|t| (t.hour, t.minute));
+                 let ctx = Ctx { live, clock, zoom, pose: Some(pose), pending: pending.map(|p| p.0) };
+-                let runs = tape.as_mut().map_or(&mut [][..], |t| runs_of(t));
++                
+                 let start = api.now();
+                 let mut paint = |mut screen: Screen| {
+                     if ring.is_some() {view::ring_screen(&mut screen,sent);}
+-                    else if player{song.draw(&mut screen,clock);}else {view::draw(&mut screen, m, &ctx, cache, runs);}
++                    else if player{song.draw(&mut screen,clock);}else if ready{view::notice(&mut screen,"Ride ready","Tap for watch GPS");}
++                    else if offline || maps.busy(){maps.paint(&mut screen,&mut cache.fade,zoom);}
++                    else {view::draw(&mut screen, m, &ctx, cache, runs);}
+                     if crate::perf::ON {
+                         let end = api.now();
+                         perf.frame(end, end.wrapping_sub(start));
+@@ -232,12 +258,20 @@
+                 }
+             }
              match api.event(wait) {
-                 Some(e) if e.kind == BUTTON => return 0,
+-                Some(e) if e.kind == BUTTON => return 0,
++                Some(e) if e.kind == BUTTON => {maps.stop(api);return 0},
++                Some(e) if ready && !covered && e.kind==TOUCH_DOWN=>{manual=true;dirty=true;}
++                Some(e) if offline && e.kind==cmf_wp2_app::GPS=>{maps.fix(api);dirty=true;}
++                Some(e) if offline && e.kind==TOUCH_DOWN=>{
++                    touched=api.now();if maps.failed{maps.failed=false;maps.start(api);}
++                    else if e.y>=405{maps.hold=!maps.hold;}
++                    else if e.y>=345{maps.stop(api);return 0}
++                    dirty=true;
++                }
                  Some(e) if player && !covered && e.kind==TOUCH_DOWN=>{
 -                    if (255..364).contains(&e.y){
 +                    if (e.x as i32-233).pow(2)+(e.y as i32-233).pow(2)>=195*195 && (e.y<405 || (e.x-233).abs()>88){
@@ -163,6 +261,33 @@
                      }
                  }
                  Some(e) if player && e.kind==CROWN=>{
+@@ -263,7 +297,7 @@
+                     }
+                 }
+                 Some(e) if e.kind == CROWN => {
+-                    let z = (zoom as i32 + e.delta.signum() as i32).clamp(0, ZOOMS.len() as i32 - 1) as usize;
++                    touched=api.now();let z = (zoom as i32 + e.delta.signum() as i32).clamp(0, ZOOMS.len() as i32 - 1) as usize;
+                     dirty |= z != zoom;
+                     zoom = z;
+                 }
+@@ -279,6 +313,8 @@
+             }
+             let mut buf = [0u8; MSG_MAX];
+             while let Some(msg) = api.recv(&mut buf) {
++                if msg==b"O9P"{bridge=Some(api.now());continue;}
++                if msg.starts_with(b"O9"){maps.receive(api,msg);dirty=true;continue;}
+                 if msg==b"M8Y"{
+                     if !player {ring=None;player=true;dirty=true;song.beat=api.now().wrapping_sub(1100);song.len=0;}
+                     song.since=api.now();
+@@ -286,7 +322,7 @@
+                 }
+                 if player && msg.starts_with(b"M8"){dirty|=song.accept(msg,api.now());continue;}
+                 if player && (msg.starts_with(b"n1S")||msg.starts_with(b"C8")){player=false;dirty=true;}
+-                if msg==b"n1X" && (player || ring.is_some() || m.state.flags & 128 != 0) { return 0; }
++                if msg==b"n1X" && (player || ring.is_some() || m.state.flags & 128 != 0) {maps.stop(api); return 0; }
+                 if msg.len()==10 && msg.starts_with(b"C8"){
+                     let mut token=[0u8;8]; token.copy_from_slice(&msg[2..]);
+                     if ring.is_none_or(|(old,_)|old!=token){
 --- a/VelaNav/src/view.rs
 +++ b/VelaNav/src/view.rs
 @@ -29,8 +29,8 @@
@@ -264,7 +389,7 @@
      }
  }
  
-@@ -1138,3 +1170,19 @@
+@@ -1138,3 +1170,23 @@
      assert_eq!((far.0>>4)-CAR.0,45);
      assert!(far.1<near.1);
  }
@@ -284,9 +409,36 @@
 +    small(s,389,status,WHITE);
 +    small(s,424,footer,GREY);
 +}
++
++pub fn notice(s:&mut Screen,a:&str,b:&str){
++    s.clear();ink_centre(&L,s,C,225,a,400,WHITE);small(s,275,b,GREY);
++}
 --- a/VelaNav/src/proto.rs
 +++ b/VelaNav/src/proto.rs
-@@ -459,7 +459,7 @@
+@@ -204,6 +204,22 @@
+ }
+ 
+ impl Model {
++    // The SDK gives us zeroed, aligned memory. Arrays, integers and false are zero valid.
++    // Write every Option before borrowing the model, including when its layout changes.
++    pub fn in_arena(bytes:&mut [u8])->&mut Self {
++        assert!(bytes.len()>=size_of::<Self>());
++        let p=bytes.as_mut_ptr().cast::<Self>();
++        unsafe {
++            core::ptr::addr_of_mut!((*p).frame).write(None);
++            core::ptr::addr_of_mut!((*p).incoming_frame).write(None);
++            core::ptr::addr_of_mut!((*p).route_id).write(None);
++            core::ptr::addr_of_mut!((*p).roads_id).write(None);
++            core::ptr::addr_of_mut!((*p).last_seq).write(None);
++            core::ptr::addr_of_mut!((*p).route_scale).write(1);
++            &mut *p
++        }
++    }
++
+     pub const fn new() -> Model {
+         Model {
+             state: State {
+@@ -459,7 +475,7 @@
          }
          self.roads_id = None;
          // a set cut to what fits is still shown; a short one (a lost message) is not
@@ -311,7 +463,7 @@
   image=f.with_suffix('.bin').read_bytes()
   elf=f.read_bytes()
 - data=p.pack(image,name=name,version={'VelaNav':7,'Player':7,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
-+ data=p.pack(image,name=name,version={'Local':2,'Atlas':2,'VelaNav':8,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
++ data=p.pack(image,name=name,version={'Local':2,'Atlas':2,'VelaNav':9,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
   pkg=p.parse(data)
   assert icon.parse(pkg.image)
   print(title,len(data),p.features(pkg.image))
@@ -1159,3 +1311,249 @@
 +        143,239,224,0,1,255,239,112,0,0,4,255,250,0,0,12,255,243,0,0,0,14,255,96,0,0,143,254,0,0,
 +    ],
 +};
+--- /dev/null
++++ b/VelaNav/src/offline.rs
+@@ -0,0 +1,243 @@
++// OrbitRide map files. A verified alternate bank is committed by writing its small index last.
++use cmf_wp2_app::Api;
++use crate::{map::Fade,screen::Screen,view};
++type Point=(i32,i32);
++pub const SIZE:usize=65536;
++fn short(p:&[u8])->usize{u16::from_le_bytes([p[0],p[1]])as usize}
++fn word(p:&[u8])->i32{i32::from_le_bytes([p[0],p[1],p[2],p[3]])}
++fn crc(p:&[u8])->u32{
++    let mut a=!0u32;
++    for b in p {a^=*b as u32;for _ in 0..8 {a=(a>>1)^(0xedb88320 & 0u32.wrapping_sub(a&1));}}
++    !a
++}
++fn valid(k:usize,p:&[u8])->bool{
++    if k==1 {
++        return p.len()>=16 && (1..=6400).contains(&short(&p[12..])) &&
++            p.len()==16+9*short(&p[12..]) && (500..=5000).contains(&short(&p[14..])) &&
++            (1..=1000000).contains(&word(&p[8..])) && word(p).unsigned_abs()<=850000000 &&
++            word(&p[4..]).unsigned_abs()<=1800000000 &&
++            p[16..].chunks_exact(9).all(|s|s[8]<=2 && (0..4).all(|i|(short(&s[2*i..])as i16).unsigned_abs()<=1251));
++    }
++    let mut b=p;
++    while !b.is_empty(){
++        if b.len()<4{return false}
++        let n=short(&b[2..]);
++        if n==0 || n+4>b.len(){return false}
++        let mut d=&b[4..4+n];b=&b[4+n..];
++        while !d.is_empty(){
++            if d.len()<4{return false}
++            let m=d[0]&127;if m<2{return false}
++            d=&d[4..];
++            for _ in 1..m{
++                if d.is_empty(){return false}
++                let l=if d[0]==128 {5}else{2};
++                if d.len()<l{return false}
++                d=&d[l..];
++            }
++        }
++    }
++    !p.is_empty()
++}
++const IDX:[&str;2]=["mv.idx","area.idx"];
++const FILES:[[&str;2];2]=[["mv0","mv1"],["area0","area1"]];
++pub struct Maps<'a>{
++    data:&'a mut [u8], len:[usize;2],loaded:bool,
++    rx:usize,kind:usize,expected:usize,sum:u32,started:u32,
++    pub gps:bool, pub hold:bool, pub pos:Option<Point>, base:Option<(Point,u32)>,
++    pub heading:Point,speed:Option<u32>,seen:u32,pub failed:bool,
++}
++impl<'a> Maps<'a>{
++    pub fn new(data:&'a mut [u8])->Self{
++        Self{data,len:[0;2],loaded:false,rx:0,kind:0,expected:0,sum:0,started:0,
++        gps:false,hold:true,pos:None,base:None,heading:(0,1024),speed:None,seen:0,failed:false}
++    }
++    pub fn busy(&self)->bool{self.expected!=0}
++    fn index(a:&Api,k:usize)->[u8;7]{
++        let mut i=[0;7];
++        if a.file_read(IDX[k],0,&mut i)!=7 || i[0]>1{return [0;7]}i
++    }
++    pub fn load(&mut self,a:&Api){
++        if self.loaded{return}
++        for k in 0..2{
++            let i=Self::index(a,k);
++            let n=short(&i[1..]);
++            let b=&mut self.data[k*SIZE..k*SIZE+n];
++            self.len[k]=if n>0 && a.file_read(FILES[k][i[0]as usize],0,b)==n as i32 &&
++                crc(b)==word(&i[3..])as u32 && valid(k,b){n}else{0};
++        }
++        self.loaded=true;
++    }
++    pub fn available(&self)->bool{self.len!=[0;2]}
++    fn save(&mut self,a:&Api)->bool{
++        let k=self.kind;
++        let buf=&mut self.data[k*SIZE..k*SIZE+self.expected];
++        if crc(buf)!=self.sum || !valid(k,buf){return false}
++        let bank=Self::index(a,k)[0]^1;
++        let name=FILES[k][bank as usize];
++        for (j,c) in buf.chunks(1920).enumerate(){
++            if a.file_write(name,c,j!=0)!=c.len()as i32{return false}
++        }
++        if a.file_read(name,0,buf)!=buf.len()as i32 || crc(buf)!=self.sum{return false}
++        let mut i=[bank,0,0,0,0,0,0];
++        i[1..3].copy_from_slice(&(buf.len()as u16).to_le_bytes());
++        i[3..].copy_from_slice(&self.sum.to_le_bytes());
++        a.file_write(IDX[k],&i,false)==7 && Self::index(a,k)==i
++    }
++    pub fn receive(&mut self,a:&Api,b:&[u8]){
++        self.started=a.now();
++        if b.len()==10 && b[2]==0 && b[3]<2{
++            self.stop(a);self.rx=0;self.kind=b[3]as usize;self.expected=short(&b[4..]);
++            self.sum=word(&b[6..])as u32;self.loaded=false;
++        }else if b.len()>5 && b[2]==1 && self.busy() && short(&b[3..])==self.rx && self.rx+b.len()-5<=self.expected{
++            let start=self.kind*SIZE+self.rx;
++            self.data[start..start+b.len()-5].copy_from_slice(&b[5..]);self.rx+=b.len()-5;
++            if self.rx%1920!=0 && self.rx!=self.expected{return}
++        }else if b.len()==3 && b[2]==2 && self.busy() && self.rx==self.expected{
++            let ok=self.save(a);self.expected=0;
++            self.ack(a,if ok{2}else{3});return
++        }else{self.ack(a,3);self.expected=0;return}
++        self.ack(a,1)
++    }
++    fn ack(&self,a:&Api,code:u8){
++        let mut b=[79,57,code,self.rx as u8,(self.rx>>8)as u8,0,0,0,0];
++        b[5..].copy_from_slice(&self.sum.to_le_bytes());
++        a.send(&b);
++    }
++    pub fn stop(&mut self,a:&Api){
++        if self.gps{a.gps(false);}
++        self.gps=false;self.pos=None;self.base=None;self.speed=None;self.heading=(0,1024);
++    }
++    pub fn start(&mut self,a:&Api){
++        self.load(a);
++        if self.available() && !self.gps && !self.failed{
++            self.seen=a.now();self.gps=a.gps(true)==0;self.failed=!self.gps;
++        }
++    }
++    pub fn tick(&mut self,a:&Api,now:u32)->bool{
++        if self.busy() && now.wrapping_sub(self.started)>15000{self.expected=0;return true}
++        if self.gps && now.wrapping_sub(self.seen)>180000 {self.stop(a);self.failed=true;return true}
++        if self.pos.is_some() && now.wrapping_sub(self.seen)>5000{
++            self.pos=None;self.speed=None;self.base=None;return true
++        }
++        false
++    }
++    pub fn fix(&mut self,a:&Api){
++        if let Some(g)=a.gps_fix().filter(|g|g.fix!=0 && g.sats>=4){
++            self.seen=a.now();
++            let p=(g.lon_e7,g.lat_e7);
++            if let Some(((x,y),at))=self.base{
++                let dt=g.ms.wrapping_sub(at);
++                if dt>=3000{
++                    let dx=((p.0 as i64-x as i64)/180)as i32;let dy=((p.1 as i64-y as i64)/180)as i32;
++                    self.speed=None;
++                    if dt<=6500 && dx.abs().max(dy.abs())<=250{
++                        let d=(dx*dx+dy*dy).isqrt();
++                        let v=(d as u32*7200+dt/2)/dt;
++                        if d<3{self.speed=Some(0)}else if v<=180{self.speed=Some(v);self.heading=(dx*1024/d,dy*1024/d)}
++                    }
++                    self.base=Some((p,g.ms))
++                }
++            }else{self.base=Some((p,g.ms))}
++            self.pos=Some(p)
++        }else{self.pos=None;self.base=None;self.speed=None}
++    }
++    pub fn paint(&self,s:&mut Screen,fade:&mut Fade,zoom:usize){
++        s.clear();
++        if self.busy(){view::notice(s,"Saving map","Keep Ride open");return}
++        if !self.available(){view::notice(s,"No offline map","Send from Studio");return}
++        if self.failed{view::notice(s,"GPS unavailable","Tap to retry");return}
++        let mut found=false;
++        if let Some((lon,lat))=self.pos{
++            let z=32*view::ZOOMS[zoom];
++            if self.len[1]>0{
++                let b=&self.data[SIZE..SIZE+self.len[1]];
++                let x=((lon as i64-word(&b[4..])as i64)*word(&b[8..])as i64/180000000)as i32;
++                let y=((lat as i64-word(b)as i64)/180)as i32;
++                if x.abs().max(y.abs())<=short(&b[14..])as i32/4{
++                    found=area(s,(x,y),self.heading,z,fade,&b[16..]);
++                }
++            }
++            if !found && self.len[0]>0{
++                found=country(s,(lon/180-3888889,(lat/180)+111111),self.heading,z,fade,&self.data[..self.len[0]]);
++            }
++        }
++        let label=if self.pos.is_none(){"Finding GPS"}else if !found{"No streets"}else{"Offline"};
++        view::offline(s,true,self.pos.is_some(),self.speed,"",label,if self.hold{"Hold on"}else{"Hold off"});
++    }
++}
++use crate::{map,screen};
++fn area(s:&mut screen::Screen,(cx,cy):Point,(east,north):Point,z:i32,fade:&mut Fade,data:&[u8])->bool{
++    fade.free_drive();
++    let mut found=false;
++    let project=|(x,y):Point|{
++        let right=(x*north-y*east)/z;
++        let ahead=(x*east+y*north)/z;
++        let depth=(460*16+ahead).max(240*16);
++        (233*16+8+right*920/(depth/8),278*16+8-ahead*690/(depth/8))
++    };
++    if cx.abs()>4500 || cy.abs()>4500 {return false}
++    let count=data.len()/9;
++    for item in data.chunks_exact(9).take(count){
++        let val=|k:usize| short(&item[k..])as i16 as i32;
++        let (x,y,u,v)=(val(0)-cx,val(2)-cy,val(4)-cx,val(6)-cy);
++        if x.min(u)>z*10 || x.max(u)< -z*10 || y.min(v)>z*10 || y.max(v)< -z*10 {continue}
++        let p=project((x,y));
++        let q=project((u,v));
++        if !fade.street(s,p,q,false){continue}
++        found=true;
++        let p=(p.0/16,p.1/16);
++        let q=(q.0/16,q.1/16);
++        let (dx,dy)=(q.0-p.0,q.1-p.1);
++        let d=(dx*dx+dy*dy).isqrt();
++        let (mx,my)=((p.0+q.0)/2,(p.1+q.1)/2);
++        let dist=(mx-233)*(mx-233)+(my-278)*(my-278);
++        if item[8]!=0 && d>=if item[8]==2{55}else{34} && (625..14500).contains(&dist){
++            let light=(170-dist/130)as u8;
++            for sign in [1,-1] {
++                if sign<0 && item[8]!=2{break}
++                let tip=if item[8]==2{9}else{3};
++                let (i,j)=(dx*sign,dy*sign);
++                let arm=|side:i32|(mx*16+(i*(tip-6)+side*j*4)*16/d,my*16+(j*(tip-6)-side*i*4)*16/d);
++                map::route(s,[arm(-1),(mx*16+i*tip*16/d,my*16+j*tip*16/d),arm(1)].into_iter(),2,cmf_wp2_ui::Rgb(light,light,light));
++            }
++        }
++    }
++    found
++}
++
++fn country(s:&mut screen::Screen,(cx,cy):Point,(east,north):Point,z:i32,fade:&mut Fade,data:&[u8])->bool{
++    fade.free_drive();
++    let mut found=false;
++    let project=|(x,y):Point|{
++        let right=(x*north-y*east)/z;
++        let ahead=(x*east+y*north)/z;
++        let depth=(460*16+ahead).max(240*16);
++        (233*16+8+right*920/(depth/8),278*16+8-ahead*690/(depth/8))
++    };
++    let mut p=data;
++    while !p.is_empty(){
++        let gx=p[0]as i32*2048;let gy=p[1]as i32*2048;
++        let len=short(&p[2..]);
++        let mut data=&p[4..4+len];p=&p[4+len..];
++        if (cx-gx-1024).abs().max((cy-gy-1024).abs())>3400{continue}
++        while !data.is_empty(){
++            let major=data[0]&128!=0;let n=data[0]&127;
++            let(mut x,mut y)=(gx+(short(&data[1..])&2047)as i32-cx,gy+(short(&data[2..])>>3)as i32-cy);
++            data=&data[4..];
++            for _ in 1..n{
++                let old=(x,y);
++                if data[0]==128{
++                    x+=short(&data[1..])as i16 as i32;y+=short(&data[3..])as i16 as i32;
++                    data=&data[5..]
++                }else{
++                    x+=data[0]as i8 as i32;y+=data[1]as i8 as i32;
++                    data=&data[2..]
++                }
++                if (old.0.min(x)>z*10)||(old.0.max(x)< -z*10)||(old.1.min(y)>z*10)||(old.1.max(y)< -z*10){continue}
++                found|=fade.street(s,project(old),project((x,y)),major);
++            }
++        }
++    }
++    found
++}
++

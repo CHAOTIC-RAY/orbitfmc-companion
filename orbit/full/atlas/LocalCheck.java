@@ -14,12 +14,9 @@ class LocalCheck {
     }
     static void check(boolean v){if(!v) throw new AssertionError();}
     static void output(LocalRoads roads,String name) throws Exception{
-        byte[] template=Files.readAllBytes(Path.of("full/watch9/Local.wp2app"));
-        byte[] pkg=roads.pack(template);
-        ByteBuffer b=ByteBuffer.wrap(pkg).order(ByteOrder.LITTLE_ENDIAN);
-        CRC32 crc=new CRC32();crc.update(pkg,64,pkg.length-64);check((int)crc.getValue()==b.getInt(48));
-        crc.reset();crc.update(pkg,0,52);check((int)crc.getValue()==b.getInt(52));
-        Files.write(Path.of("full/"+name+".wp2app"),pkg);
+        byte[] data=roads.encode();
+        check(data.length==16+roads.getSegments().size()*9);
+        Files.write(Path.of("/tmp/"+name+".roads"),data);
     }
     public static void main(String[] args) throws Exception{
         var roads=new LocalRoads(lat,lon,1000);
@@ -50,6 +47,6 @@ class LocalCheck {
         check(count>0);
         for(var item:m.getSegments())check(Math.abs(item.getX())<=250 && Math.abs(item.getY())<=250 && Math.abs(item.getU())<=250 && Math.abs(item.getV())<=250);
         output(m,"Male10");
-        System.out.println("PASS bounds, restricted, forward, reversed, explicit two-way, unknown, CRC. Male 1km: "+m.getSegments().size()+" segments, "+count+" one-way");
+        System.out.println("PASS bounds, restricted, forward, reversed, explicit two-way, unknown, length. Male 1km: "+m.getSegments().size()+" segments, "+count+" one-way");
     }
 }

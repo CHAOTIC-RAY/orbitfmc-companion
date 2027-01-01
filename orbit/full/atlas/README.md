@@ -1,14 +1,6 @@
-# Orbit Atlas 2 · Maldives
+# OrbitRide 9 · Maldives road data
 
-This offline driving display works independently after installation. Use **Apps → Orbit apps → Orbit Atlas** on a Watch Pro 2 running a GPS-capable FMC loader such as Orbit 07. Return to the watch face before updating. You can also install Orbit-Atlas-2.wp2app from the Apps file picker. This is a watch app, not a firmware image.
-
-## Use
-
-- Launch Atlas. Its opening view is a Malé preview. The receiver starts only when you tap **Start GPS**.
-- Wait outdoors for four or more satellites and an active fix. The first speed estimate needs two readings at least three seconds apart. At low speed the last heading is held. Turn the crown for three zoom levels.
-- Starting GPS holds the display on. Tap **Hold on** to allow normal screen timeout. In that mode the app stops GPS after a minute without controls. If no fix arrives it stops searching after three minutes. Tap the status line above Hold (Driving, Finding GPS or No streets) or exit when done. The receiver and lit screen use additional power.
-- The app does not request phone coordinates or transmit GPS fixes. The stock watch firmware can save track points approximately every five seconds while GPS has a fix. A separate stock workout can keep its own GPS active.
-- The displayed speed is a GPS estimate. Accuracy varies with reception. This view provides road context only. It does not calculate routes or provide turn instructions. Use OrbitRide on the phone for those. Set controls before moving.
+Use [Studio](../Studio11.md) to send the country file to OrbitRide. The earlier separate Atlas app is no longer needed.
 
 ## Map
 
