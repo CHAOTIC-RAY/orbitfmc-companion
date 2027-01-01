@@ -6,8 +6,8 @@
          // type in a per-chip build, see `splits` below). Defaults are local/dev only.
 -        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
 -        versionName = (project.findProperty("appVersionName") as String?) ?: "0.10.3"
-+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 20
-+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.12.0"
++        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 21
++        versionName = (project.findProperty("appVersionName") as String?) ?: "0.13.0"
  
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          vectorDrawables { useSupportLibrary = true }
@@ -16,13 +16,37 @@
                  ?.identifier ?: return@forEach
              val digit = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").indexOf(abi) + 1
 -            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 16
-+            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 20
++            val base = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 21
              output.versionCode.set(base + digit)
          }
      }
+--- a/app/src/main/java/app/vela/OrbitGuidance.kt
++++ b/app/src/main/java/app/vela/OrbitGuidance.kt
+@@ -166,7 +166,11 @@
+             if (r != WatchSession.OK) return r
+             roadsQueue.removeFirst()
+         }
+-        val r = send { WatchNav.state(it, stateFor(s, frame, snapshot)) }
++        val state=stateFor(s,frame,snapshot)
++        val fix=lastFix
++        val point=if(fix!=null) onRoute(s) ?: app.vela.core.model.LatLng(fix.latitude,fix.longitude) else null
++        val speed=fix?.takeIf{it.hasSpeed() && it.speed.isFinite()}?.speed?.times(3.6)?.roundToInt()
++        val r = send { WatchNav.state(it,state)+ridePosition(point,speed) }
+         if (r == WatchSession.OK && snapshot) wantSnapshot = false
+         return r
+     }
+@@ -187,7 +191,7 @@
+         if (now < roadsRetryAt) return
+         roadsJob = scope.launch {
+             val set = try { withContext(Dispatchers.Default) {
+-                RoadNameTiles.linesAlong(WatchRoads.probe(here))?.let { WatchRoads.set(g.origin, here, it) }
++                WatchRoads.nearby(g.origin,here)
+             }
+             } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+             if (set == null) {
 --- /dev/null
 +++ b/app/src/main/java/app/vela/RideMap.kt
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,145 @@
 +package app.vela
 +
 +import androidx.compose.foundation.layout.*
@@ -134,8 +158,8 @@
 +                try{
 +                    val next=(id+1) and 255
 +                    val batch=withContext(Dispatchers.Default){
-+                        val lines=RoadNameTiles.linesAlong(WatchRoads.probe(here))?:return@withContext null
-+                        WatchRoads.parts(next,WatchRoads.set(here,here,lines))
++                        val streets=WatchRoads.nearby(here,here)?:return@withContext null
++                        WatchRoads.parts(next,streets)
 +                    }?:return@launch
 +                    id=next;center=here;parts=batch;reset=true
 +                }catch(e:CancellationException){throw e}catch(_:Exception){/* keep the previous streets */}
@@ -156,9 +180,17 @@
 +        val flags=WatchNav.F_ACTIVE or (if(full)WatchNav.F_SNAPSHOT else 0) or
 +            (if(here!=null)WatchNav.F_FIX else 0) or (if(miles)WatchNav.F_IMPERIAL else 0)
 +        out.add(WatchNav.state(seq and 255,WatchNav.State(flags,254,0,remainingM=0,remainingS=0,
-+            x=p[0],y=p[1],course=(course*65536/360).roundToInt(),progress=0)))
++            x=p[0],y=p[1],course=(course*65536/360).roundToInt(),progress=0))+ridePosition(here,null))
 +        return out
 +    }
++}
++
++// Optional v10 location extension for aligning cached streets. Older receivers read the base state.
++internal fun ridePosition(p:LatLng?,kmh:Int?):ByteArray {
++    if(p==null || !p.lat.isFinite() || !p.lng.isFinite())return byteArrayOf()
++    return java.nio.ByteBuffer.allocate(9).order(java.nio.ByteOrder.LITTLE_ENDIAN)
++        .putInt((p.lng*1e7).roundToInt()).putInt((p.lat*1e7).roundToInt())
++        .put((kmh?.coerceIn(0,254)?:255).toByte()).array()
 +}
 --- a/app/src/main/java/app/vela/VelaApp.kt
 +++ b/app/src/main/java/app/vela/VelaApp.kt
@@ -178,6 +210,73 @@
          Units.init(this)
          // The paired nav device, and its link if one is paired and switched on. A launch the
          // system will not let start a service from is retried when the map comes to the front.
+--- a/app/src/main/java/app/vela/device/watch/WatchRoads.kt
++++ b/app/src/main/java/app/vela/device/watch/WatchRoads.kt
+@@ -32,9 +32,9 @@
+ 
+     // OpenMapTiles classes. Paths, tracks, service roads and rails are clutter at this size.
+     private val MAJOR = setOf("motorway", "trunk", "primary", "secondary")
+-    private val MINOR = setOf("tertiary", "minor")
++    private val MINOR = setOf("tertiary", "minor", "service", "unclassified", "residential")
+ 
+-    class Line(val major: Boolean, val pts: List<IntArray>)
++    class Line @JvmOverloads constructor(val major: Boolean, val pts: List<IntArray>,val arrow:Boolean=false)
+ 
+     /** A set: its origin in the route's frame, and its lines in metres from that origin. */
+     class Set(val origin: IntArray, val lines: List<Line>) {
+@@ -53,15 +53,22 @@
+     }
+ 
+     /** The streets of [lines] in the box around [here], nearest first, cut to what the watch holds. */
+-    fun set(routeOrigin: LatLng, here: LatLng, lines: List<NamedLine>): Set {
++    suspend fun nearby(origin:LatLng,here:LatLng):Set? {
++        val raw=app.vela.core.data.naming.RoadNameTiles.roadsAlong(probe(here))
++        if(raw.isNullOrEmpty())return app.vela.core.data.naming.RoadNameTiles.linesAlong(probe(here))?.let{set(origin,here,it)}
++        val lines=raw.map{NamedLine("",null,it.cls,if(it.orbitDirection<0)it.points.asReversed() else it.points)}
++        return build(origin,here,lines){i->abs(raw[i].orbitDirection)==1}
++    }
++    fun set(routeOrigin: LatLng, here: LatLng, lines: List<NamedLine>): Set = build(routeOrigin,here,lines){false}
++    private fun build(routeOrigin:LatLng,here:LatLng,lines:List<NamedLine>,arrow:(Int)->Boolean):Set {
+         val origin = WatchDrive.metres(routeOrigin, here)
+         val dLat = RADIUS_M / 111_320.0
+         val dLng = RADIUS_M / (111_320.0 * cos(Math.toRadians(here.lat)).coerceAtLeast(0.2))
+         fun inside(p: LatLng) = abs(p.lat - here.lat) <= dLat && abs(p.lng - here.lng) <= dLng
+ 
+-        class Piece(val major: Boolean, val pts: List<IntArray>, val nearest: Int)
++        class Piece(val major: Boolean, val pts: List<IntArray>, val nearest: Int,val arrow:Boolean)
+         val pieces = ArrayList<Piece>()
+-        for (line in lines) {
++        for ((idx,line) in lines.withIndex()) {
+             val major = line.cls in MAJOR
+             if (!major && line.cls !in MINOR) continue
+             val p = line.points
+@@ -80,7 +87,7 @@
+                     if (q.isEmpty() || !q.last().contentEquals(v)) q += v
+                     nearest = minOf(nearest, abs(v[0]) + abs(v[1]))
+                 }
+-                if (q.size >= 2) pieces += Piece(major, q, nearest)
++                if (q.size >= 2) pieces += Piece(major, q, nearest,arrow(idx))
+                 i = j + 1
+             }
+         }
+@@ -91,7 +98,7 @@
+             val cut = ArrayList<Line>()
+             while (from < piece.pts.size - 1) {
+                 val to = minOf(from + LINE_MAX, piece.pts.size)
+-                cut += Line(piece.major, piece.pts.subList(from, to))
++                cut += Line(piece.major, piece.pts.subList(from, to),piece.arrow)
+                 from = to - 1 // the next piece starts on this one's last point
+             }
+             val n = cut.sumOf { it.pts.size }
+@@ -109,7 +116,7 @@
+         out += 'G' to le(9).put(id.toByte()).putInt(set.origin[0]).putInt(set.origin[1]).array()
+         var body = java.io.ByteArrayOutputStream().apply { write(id) }
+         for (line in set.lines) {
+-            val rec = le(2 + 4 * line.pts.size).put(line.pts.size.toByte()).put(if (line.major) 1 else 0)
++            val rec = le(2 + 4 * line.pts.size).put(line.pts.size.toByte()).put(((if(line.major)1 else 0) or (if(line.arrow)2 else 0)).toByte())
+             line.pts.forEach { rec.putShort(it[0].toShort()).putShort(it[1].toShort()) }
+             if (body.size() + rec.capacity() > BODY_MAX) {
+                 out += 'H' to body.toByteArray()
 --- a/app/src/main/java/app/vela/ui/map/MapViewModel.kt
 +++ b/app/src/main/java/app/vela/ui/map/MapViewModel.kt
 @@ -581,6 +581,7 @@
@@ -249,8 +348,8 @@
          minSdk = 31
 -        buildConfigField("int", "VERSION_CODE", "16")
 -        buildConfigField("String", "VERSION_NAME", "\"0.10.3\"")
-+        buildConfigField("int", "VERSION_CODE", "20")
-+        buildConfigField("String", "VERSION_NAME", "\"0.12.0\"")
++        buildConfigField("int", "VERSION_CODE", "21")
++        buildConfigField("String", "VERSION_NAME", "\"0.13.0\"")
      }
      buildFeatures { compose=true; buildConfig=true }
      compileOptions {
@@ -533,7 +632,7 @@
                      val packets=if(route.music)listOf("M8Y".toByteArray()) else route.ring?.let{listOf(byteArrayOf(67,56)+it)} ?: route.nativeFrames?.invoke(seq,refresh || previous==null) ?: route.cue.frames(seq,route.demo)
 -                    for(data in packets){send(s,running,data);seq=(seq+1) and 255}
 +                    for(data in packets){
-+                        if(route.nativeFrames!=null && data.size==28 && data[2].toInt()==83 && !StudioRide.keepWatchAwake) data[4]=(data[4].toInt() or 4).toByte()
++                        if(route.nativeFrames!=null && data.size>=28 && data[2].toInt()==83 && !StudioRide.keepWatchAwake) data[4]=(data[4].toInt() or 4).toByte()
 +                        send(s,running,data);seq=(seq+1) and 255
 +                    }
                      mapped=route.nativeFrames!=null;previous=route.cue;last=now
@@ -623,7 +722,7 @@
  
  internal fun displayReady(model:AppModel)=model.loader?.let { l->
 -    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=7}
-+    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=9}
++    !l.figos && l.apps.values.any{it.name=="vela-nav" && it.version>=10}
  }==true
  
  @Composable internal fun SharedDisplaySetup(model:AppModel){

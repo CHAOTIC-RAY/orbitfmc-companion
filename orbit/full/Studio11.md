@@ -1,8 +1,8 @@
-# Studio 0.12.0 (20) · OrbitRide 9
+# Studio 0.13.0 (21) · OrbitRide 10
 
 ## One watch app
 
-Install Studio and update OrbitRide · Watch to v9 from Apps with the watch on its clock. Keep the watch services bridge connected. No firmware change is required for Orbit 07 with a loader supporting files, GPS and app memory.
+Install Studio and update OrbitRide · Watch to v10 from Apps with the watch on its clock. Keep the watch services bridge connected. No firmware change is required for Orbit 07 with a loader supporting files, GPS and app memory.
 
 - For the country map, open **Ride → Ride ▾ → Watch & Bluetooth → Save Maldives to watch**.
 - For a selected area, open **Ride → Ride ▾ → Send area to watch**. Position the crosshair, tap Use map center, select 500 m, 1 km, 2 km or 5 km and tap Download. Preview the streets and tap Send to watch. Ride tiles uses your saved basemap first and can request missing tiles from OpenFreeMap. OSM sends the area bounds to Overpass. Coverage and direction tags vary. More than 6,400 segments requires a smaller selection.
@@ -21,6 +21,8 @@ Choose **My Watch → Direct pairing**, then **My Watch → Weather**. Choose Ma
 City names typed for search and selected city coordinates rounded to two decimals go to [Open-Meteo](https://open-meteo.com/). No background GPS permission is needed for Weather. The forecast uses phone time. Pick a nearby city. The code maps weather categories approximately. If air quality is unavailable, the stock screen can display zero. Check Studio for the missing AQI warning. Sent means the Bluetooth write completed. The watch has no receipt for this command.
 
 ## Ride
+
+For a full map, plan a route in **Ride** and start guidance. The watch draws a tilted road network with a blue route, a red destination marker, the next street when provided, speed when available, arrival time and remaining distance. Turn the crown to zoom. Direction arrows depend on one-way tags. Routes mirrored from third-party notifications have only the instruction and distance. While connected, Studio sends coordinates to align any saved area or country map under the streamed roads. A disconnected watch cannot compute new directions.
 
 Ride hosts Vela's map in the Studio activity. Complete the map welcome screen and grant location access. From **Ride ▾ → Watch & Bluetooth**, check or install the watch display and enable auto-open. Nearby geometry is visible to a recipient of the app channel. Only enable sharing with your own trusted watch.
 
@@ -43,7 +45,7 @@ work=../ride-work/orbitride
 git -C "$work" apply --check "$PWD/orbit/full/studio11.patch"
 git -C "$work" apply "$PWD/orbit/full/studio11.patch"
 python3 orbit/full/atlas/pack.py orbit/full/atlas/mv9.dat "$work/studio/src/main/assets/maldives.roads"
-cp orbit/apps/Orbit-{Music-8.wp2app,VelaNav-9.wp2app,apps.txt} "$work/studio/src/main/assets/"
+cp orbit/apps/Orbit-{Music-8.wp2app,VelaNav-10.wp2app,apps.txt} "$work/studio/src/main/assets/"
 (cd "$work" && bash gradlew :app:assembleRelease)
 ```
 

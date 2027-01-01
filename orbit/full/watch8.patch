@@ -213,7 +213,7 @@
 +                (manual || heard.is_some() || now.wrapping_sub(boot)>=STALE_MS);
 +            if fallback!=offline{
 +                offline=fallback;dirty=true;
-+                if offline{touched=now;cache.fade=crate::map::Fade::new();maps.start(api);}
++                if offline{touched=now;cache.fade.invalidate();maps.start(api);}
 +                else{maps.stop(api);maps.failed=false;}
 +            }
 +            let on = maps.busy() || (maps.gps && maps.hold) || ring.is_some() || (live && m.state.active() && m.state.flags & 4 == 0);
@@ -232,7 +232,7 @@
 -                    else if player{song.draw(&mut screen,clock);}else {view::draw(&mut screen, m, &ctx, cache, runs);}
 +                    else if player{song.draw(&mut screen,clock);}else if ready{view::notice(&mut screen,"Ride ready","Tap for watch GPS");}
 +                    else if offline || maps.busy(){maps.paint(&mut screen,&mut cache.fade,zoom);}
-+                    else {view::draw(&mut screen, m, &ctx, cache, runs);}
++                    else {view::render(&mut screen, m, &ctx, cache, runs,Some(&maps));}
                      if crate::perf::ON {
                          let end = api.now();
                          perf.frame(end, end.wrapping_sub(start));
@@ -288,6 +288,14 @@
                  if msg.len()==10 && msg.starts_with(b"C8"){
                      let mut token=[0u8;8]; token.copy_from_slice(&msg[2..]);
                      if ring.is_none_or(|(old,_)|old!=token){
+@@ -296,6 +332,7 @@
+                     continue;
+                 }
+                 if ring.is_some() && msg.starts_with(b"n1S"){ring=None;dirty=true;}
++                if msg.len()>=37 && msg.starts_with(b"n1S") && !maps.busy(){maps.load(api);}
+                 match m.apply(msg) {
+                     Effect::Ignored => continue,
+                     Effect::Changed => {
 --- a/VelaNav/src/view.rs
 +++ b/VelaNav/src/view.rs
 @@ -29,8 +29,8 @@
@@ -296,15 +304,69 @@
  /// Streets at full strength, beside the route; they fade to black away from it.
 -const ROAD_MINOR: Rgb = Rgb(0x4A, 0x50, 0x57);
 -const ROAD_MAJOR: Rgb = Rgb(0x6E, 0x75, 0x7E);
-+pub(crate) const ROAD_MINOR: Rgb = Rgb(0x4A, 0x50, 0x57);
-+pub(crate) const ROAD_MAJOR: Rgb = Rgb(0x6E, 0x75, 0x7E);
++pub(crate) const ROAD_MINOR: Rgb = Rgb(85,101,123);
++pub(crate) const ROAD_MAJOR: Rgb = Rgb(127,148,166);
  /// The car, heading up.
  pub const CAR: (i32, i32) = (C, 278);
  /// The progress arc along the bottom edge: radii, and half its span either side of 6 o'clock.
-@@ -769,6 +769,17 @@
+@@ -38,7 +38,7 @@
+ const ARC_HALF: u32 = 8192; // 45°
+ /// Map scales the crown steps through, in metres per pixel.
+ pub const ZOOMS: [i32; 6] = [1, 2, 3, 5, 8, 13];
+-pub const ZOOM_DEFAULT: usize = 2;
++pub const ZOOM_DEFAULT: usize = 1;
+ 
+ /// Text over the map: a black outline, then the text. Returns the pen position after it.
+ fn ink(f: &Font, s: &mut impl Surface, x: i32, y: i32, t: &str, c: Rgb) -> i32 {
+@@ -707,7 +707,10 @@
+ }
+ 
+ /// The whole screen. `runs` is room for the tape; empty, everything is drawn anew.
+-pub fn draw(s: &mut Screen, m: &Model, ctx: &Ctx, cache: &mut Cache, runs: &mut [Run]) {
++pub fn draw(s:&mut Screen,m:&Model,ctx:&Ctx,cache:&mut Cache,runs:&mut [Run]){
++    render(s,m,ctx,cache,runs,None)
++}
++pub fn render(s: &mut Screen, m: &Model, ctx: &Ctx, cache: &mut Cache, _runs: &mut [Run],maps:Option<&crate::offline::Maps>) {
+     let st = &m.state;
+     if !m.has_state || !ctx.live {
+         return message(s, "OrbitRide", if m.has_state { "Phone out of reach" } else { "Waiting for your phone…" });
+@@ -750,18 +753,25 @@
+         return;
+     }
+     let lens = Lens::new(ctx.pose.unwrap_or(Pose::of(st)), ZOOMS[ctx.zoom.min(ZOOMS.len() - 1)]);
+-    s.clear();
+-    if m.roads().n_lines > 0 {
+-        cache.fade.build(m, &lens, [ROAD_MINOR, ROAD_MAJOR]);
+-        map::roads(s, m, &cache.fade, &lens);
+-    }
++    s.rect(0,0,SIZE,SIZE,Rgb(10,17,29).rgb565());
++    cache.fade.build(m, &lens, [ROAD_MINOR, ROAD_MAJOR]);
++    let mut cached=false;
++    if let Some(maps)=maps && m.located {
++        let pose=ctx.pose.unwrap_or(Pose::of(st));
++        let lon=(m.location[0] as i64+(pose.x as i64-16*st.x as i64)*90/16).clamp(-1800000000,1800000000)as i32;
++        let lat=(m.location[1] as i64+(pose.y as i64-16*st.y as i64)*90/16).clamp(-900000000,900000000)as i32;
++        cached=maps.backdrop(s,&mut cache.fade,ctx.zoom,Some((lon,lat)),(sin(pose.course)/16,cos(pose.course)/16));
++    }
++    if m.roads().n_lines>0 {map::roads(s,m,&cache.fade,&lens);}
+     if m.route_len >= 2 {
+         let line = &m.route[..m.route_len];
+         // the line changes from passed to ahead under the car, wherever the glide has it
+         let (next, here) = map::split(line, &lens, st.progress as usize);
+         let on_screen = |p: &[i32; 2]| lens.to(*p);
+         map::route(s, line[..next].iter().map(on_screen).chain([here]), 10, PASSED);
+-        map::route(s, core::iter::once(here).chain(line[next..].iter().map(on_screen)), 16, WHITE);
++        for (width,c) in [(22,Rgb(2,38,94)),(16,Rgb(15,121,255)),(7,Rgb(67,188,255))]{
++            map::route(s,core::iter::once(here).chain(line[next..].iter().map(on_screen)),width,c);
++        }
+         let end = lens.to(line[line.len() - 1]);
+         let end = (end.0 >> 4, end.1 >> 4);
+         if geom::inside(end.0, end.1) {
+@@ -769,7 +779,47 @@
              disc(s, end.0, end.1, 9, RED, BLACK);
          }
      }
+-    pieces(s, m, ctx.clock, &mut cache.tape, runs);
 +    if st.maneuver==254 {
 +        car(s,st.fix());
 +        if let Some((num,unit))=m.text().split_once(' ') {
@@ -313,13 +375,120 @@
 +                small(s,127,unit,WHITE);
 +            }
 +        }
-+        small(s,389,if !st.fix(){"Waiting for GPS"}else if m.roads().n_lines==0{"No streets yet"}else{"Driving"},WHITE);
++        small(s,389,if !st.fix(){"Waiting for GPS"}else if !cached && m.roads().n_lines==0{"No streets yet"}else{"Driving"},WHITE);
 +        return;
 +    }
-     pieces(s, m, ctx.clock, &mut cache.tape, runs);
++    car(s,st.fix());
++    let navy=Rgb(8,25,45);
++    let cyan=Rgb(85,208,255);
++    let ice=Rgb(192,217,242);
++    let d=distance(st.dist_m as u32,st.imperial());
++    let label=if !st.fix(){"No GPS"}else if st.maneuver==man::OFF_ROUTE{"Rerouting"}else{d.as_str()};
++    cmf_wp2_ui::draw::rrect(s,48,-44,370,175,44,navy,BLACK);
++    let left=C-(L.width(label)+66)/2;
++    icon(s,st.maneuver,left+23,54,24,cyan);
++    L.draw(s,left+66,69,label,WHITE.rgb565(),navy.rgb565());
++    S.centre(s,C,110,m.text(),320,ice.rgb565(),navy.rgb565());
++    if st.fix() && m.speed<255 {
++        let mut b=Buf::new();
++        let v=if st.imperial(){(m.speed as u32*621+500)/1000}else{m.speed as u32};
++        let _=write!(b,"{}",v);
++        disc(s,68,268,50,navy,BLACK);
++        L.centre(s,68,268,b.as_str(),82,WHITE.rgb565(),navy.rgb565());
++        S.centre(s,68,297,if st.imperial(){"mph"}else{"km/h"},82,ice.rgb565(),navy.rgb565());
++    }
++    if st.limit>0 {limit_badge(s,st.limit,398,265);}
++    cmf_wp2_ui::draw::rrect(s,46,353,374,165,42,navy,BLACK);
++    let dist=distance(st.remaining_10m as u32*10,st.imperial());
++    let suffix=duration(st.remaining_s as u32);
++    let eta=ctx.clock.map(|c|arrival(c,st.remaining_s as u32,st.clock24()));
++    let mut b=Buf::new();
++    if let Some(t)=eta {let _=write!(b,"ETA {}",t.as_str());}else{let _=write!(b,"{}",suffix.as_str());}
++    S.centre(s,C,390,b.as_str(),284,cyan.rgb565(),navy.rgb565());
++    let mut bottom=Buf::new();
++    let _=write!(bottom,"{}  /  {}",suffix.as_str(),dist.as_str());
++    S.centre(s,C,426,bottom.as_str(),224,WHITE.rgb565(),navy.rgb565());
  }
  
-@@ -1068,12 +1079,15 @@
+ #[cfg(test)]
+@@ -849,6 +899,27 @@
+     }
+ 
+     #[test]
++    fn replay_male(){
++        let Some(path)=std::env::var_os("ORBIT_PACKETS") else{return};
++        let mut m=Box::new(Model::new());
++        for (i,packet) in std::fs::read(path).unwrap().chunks_exact(129).enumerate(){
++            m.apply(&packet[1..1+packet[0]as usize]);
++            if packet[3]!=b'S'{continue}
++            assert!(m.roads().n_lines>0 && m.located && m.route_len>=2);
++            assert!(m.roads().lines[..m.roads().n_lines].iter().any(|line|line.arrow));
++            assert!(m.state.fix());
++            assert!(m.state.active());
++            assert!(m.speed<255);
++            assert_eq!(m.text(),"Sosun Magu");
++            assert_eq!(m.state.maneuver,man::LEFT);
++            assert!(m.state.remaining_s>0);
++            assert!(m.state.remaining_10m>0);
++            let mut px=vec![0u16;(SIZE*SIZE)as usize];
++            draw(&mut Screen::Px(&mut px),&m,&Ctx{live:true,clock:Some((17,0)),zoom:ZOOM_DEFAULT,pose:None,pending:None},&mut Box::new(Cache::new()),&mut []);
++            std::fs::write(format!("target/male{i}.raw"),px.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>()).unwrap();
++        }
++    }
++    #[test]
+     fn render_preview(){
+         let Some(path)=std::env::var_os("ORBIT_FRAMES") else{return};
+         for active in [false,true]{
+@@ -871,26 +942,18 @@
+             &mut Box::new(Cache::new()), &mut []
+         );
+         // the route ahead passes above the car, the car is drawn, the turn goes right of the centre
+-        assert_eq!(at(&fb, CAR.0, CAR.1 - 30), WHITE.rgb565());
++        assert_eq!(at(&fb, CAR.0, CAR.1 - 30), Rgb(67,188,255).rgb565());
+         // the car: lit left face, shaded right face, a black rim above its tip
+         assert_eq!(at(&fb, CAR.0 - 4, CAR.1 + 6), WHITE.rgb565());
+         assert_eq!(at(&fb, CAR.0 + 4, CAR.1 + 6), SHADE.rgb565());
+         assert_eq!(at(&fb, CAR.0, CAR.1 - 11), 0);
+         // and the route is in sight right in front of it
+-        assert_eq!(at(&fb, CAR.0, CAR.1 - 15), WHITE.rgb565());
+-        assert_eq!(at(&fb, 388, 262), WHITE.rgb565()); // limit badge, above its digits
+-        assert_eq!(at(&fb, 388, 282 - 28), RED.rgb565());
+-        // 1.2 km left of a 1.18 km line: nothing done yet, the arc is all track
+-        assert_eq!(done(&m), 0);
+-        assert_eq!(at(&fb, C, C + 218), TRACK.rgb565());
+-        // nothing lit outside the circle
+-        for y in 0..SIZE {
+-            for x in 0..SIZE {
+-                if !geom::inside(x, y) {
+-                    assert_eq!(at(&fb, x, y), 0, "lit at {x},{y}");
+-                }
+-            }
+-        }
++        assert_eq!(at(&fb, CAR.0, CAR.1 - 15), Rgb(67,188,255).rgb565());
++        assert_eq!(at(&fb,398,245),WHITE.rgb565());
++        assert_eq!(at(&fb,398,237),RED.rgb565());
++        assert_eq!(done(&m),0);
++        // Lower card and heading card are opaque behind the text.
++        for y in [17,445] {assert_eq!(at(&fb,C,y),Rgb(8,25,45).rgb565());}
+     }
+ 
+     #[test]
+@@ -908,10 +971,10 @@
+         let mut fb = Screen::Px(&mut px);
+         let mut fade = Box::new(Cache::new());
+         draw(&mut fb, &m, &Ctx { live: true, clock: None, zoom: ZOOM_DEFAULT, pose: None, pending: None }, &mut fade, &mut []);
+-        // 100 m ahead of the car at 3 m/px: the cross street, full strength beside the route, gone 200 px away
+-        let y = CAR.1 - 23; // 345 * (100/3) / (460 + 100/3)
+-        assert_eq!(at(&fb, C + 30, y), ROAD_MINOR.rgb565());
+-        assert_eq!(at(&fb, C - 220, y), 0);
++        let y=Lens::new(Pose::of(&m.state),ZOOMS[ZOOM_DEFAULT]).to([0,500]).1>>4;
++        assert_eq!(at(&fb,C+30,y),ROAD_MINOR.rgb565());
++        let edge=at(&fb,C-219,y);
++        assert!(edge>0 && edge<ROAD_MINOR.rgb565());
+     }
+ 
+     #[test]
+@@ -1068,12 +1131,15 @@
      }
  }
  
@@ -336,7 +505,7 @@
      pub fn accept(&mut self,p:&[u8],now:u32)->bool{
          if p.len()<5 || !p.starts_with(b"M8"){return false}
          if p[2]==8 && self.chunk<18 && p[3]==self.data[6] && p[4]as usize==self.chunk{
-@@ -1083,6 +1097,16 @@
+@@ -1083,6 +1149,16 @@
              self.art[offset..offset+count].copy_from_slice(&p[5..]);
              self.chunk+=1;
              self.ask=now.wrapping_sub(1000);
@@ -353,7 +522,7 @@
              return self.chunk==18;
          }
          if p[2]!=0 || p.len()<9 || p.len()>128 || 9+p[7]as usize+p[8]as usize>p.len(){return false}
-@@ -1093,11 +1117,18 @@
+@@ -1093,11 +1169,18 @@
      }
      pub fn draw(&self,s:&mut impl Surface,clock:Option<(u8,u8)>){
          if self.chunk==18{
@@ -373,7 +542,7 @@
              }
          }else{s.rect(0,0,SIZE,SIZE,0)}
          let (h,m)=clock.unwrap_or((0,0));
-@@ -1120,10 +1151,11 @@
+@@ -1120,10 +1203,11 @@
              disc(s,x,308,if x==233{53}else{43},color,BLACK);
              S.draw(s,x-S.width(label)/2,308+S.cap/2,label,if x==233{0}else{65535},color.rgb565());
          }
@@ -389,7 +558,7 @@
      }
  }
  
-@@ -1138,3 +1170,23 @@
+@@ -1138,3 +1222,23 @@
      assert_eq!((far.0>>4)-CAR.0,45);
      assert!(far.1<near.1);
  }
@@ -415,7 +584,33 @@
 +}
 --- a/VelaNav/src/proto.rs
 +++ b/VelaNav/src/proto.rs
-@@ -204,6 +204,22 @@
+@@ -125,7 +125,7 @@
+ pub struct RoadLine {
+     pub first: u16,
+     pub n: u16,
+-    pub major: bool,
++    pub major: bool, pub arrow: bool,
+ }
+ 
+ /// A set of streets: points in metres from `origin`, which is in the route's frame.
+@@ -142,7 +142,7 @@
+         Roads {
+             origin: [0; 2],
+             pts: [[0; 2]; ROADS_PTS],
+-            lines: [RoadLine { first: 0, n: 0, major: false }; ROADS_LINES],
++            lines: [RoadLine { first: 0, n: 0, major: false,arrow:false }; ROADS_LINES],
+             n_pts: 0,
+             n_lines: 0,
+         }
+@@ -163,6 +163,7 @@
+ }
+ 
+ pub struct Model {
++    pub location:[i32;2],pub speed:u8,pub located:bool,
+     pub state: State,
+     /// A state arrived since the last `reset` (the screen shows "waiting" until then).
+     pub has_state: bool,
+@@ -204,8 +205,25 @@
  }
  
  impl Model {
@@ -437,8 +632,42 @@
 +
      pub const fn new() -> Model {
          Model {
++            location:[0,0],speed:255,located:false,
              state: State {
-@@ -459,7 +475,7 @@
+                 flags: 0,
+                 maneuver: 0,
+@@ -331,6 +349,13 @@
+             course: u16_at(b, 20),
+             progress: u16_at(b, 22),
+         };
++        self.located=b.len()>=33 && self.state.fix();
++        self.speed=255;
++        if self.located{
++            self.location=[i32_at(b,24),i32_at(b,28)];
++            self.speed=b[32];
++            self.located=self.location[0].unsigned_abs()<=1800000000 && self.location[1].unsigned_abs()<=900000000;
++        }
+         self.has_state = true;
+         if self.state.flags & F_SNAPSHOT != 0 {
+             self.synced = true;
+@@ -432,14 +457,14 @@
+         let next = &mut self.roads[1 - self.live];
+         let mut at = 1;
+         while at + 2 <= b.len() {
+-            let (n, major) = (b[at] as usize, b[at + 1] == 1);
++            let (n, major) = (b[at] as usize, b[at + 1]&1!=0);
+             if !(2..=ROAD_LINE_MAX).contains(&n) || at + 2 + 4 * n > b.len() {
+                 self.roads_id = None; // malformed: drop the set
+                 return Some(false);
+             }
+             // a set bigger than the watch holds keeps what fits, the nearest streets
+             if next.n_lines < ROADS_LINES && next.n_pts + n <= ROADS_PTS {
+-                next.lines[next.n_lines] = RoadLine { first: next.n_pts as u16, n: n as u16, major };
++                next.lines[next.n_lines] = RoadLine { first: next.n_pts as u16, n: n as u16, major,arrow:b[at+1]&2!=0 };
+                 for i in 0..n {
+                     let p = at + 2 + 4 * i;
+                     next.pts[next.n_pts + i] = [i16_at(b, p), i16_at(b, p + 2)];
+@@ -459,7 +484,7 @@
          }
          self.roads_id = None;
          // a set cut to what fits is still shown; a short one (a lost message) is not
@@ -463,7 +692,7 @@
   image=f.with_suffix('.bin').read_bytes()
   elf=f.read_bytes()
 - data=p.pack(image,name=name,version={'VelaNav':7,'Player':7,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
-+ data=p.pack(image,name=name,version={'Local':2,'Atlas':2,'VelaNav':9,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
++ data=p.pack(image,name=name,version={'Local':2,'Atlas':2,'VelaNav':10,'Player':8,'Rambler':4,'Home':4,'Health':1}.get(title,3),entry=p.check_elf(image,elf),relocs=p.relocations(elf),abi_minor=p.abi_minor(image,elf))
   pkg=p.parse(data)
   assert icon.parse(pkg.image)
   print(title,len(data),p.features(pkg.image))
@@ -852,6 +1081,26 @@
 +cmf-wp2-ui.workspace=true
 --- a/VelaNav/src/map.rs
 +++ b/VelaNav/src/map.rs
+@@ -97,7 +97,7 @@
+ const CELLS: usize = (SIZE as usize).div_ceil(CELL as usize);
+ const ROW: usize = CELLS + 2;
+ /// Streets are at full strength up to this far from the route, and gone from the second.
+-const FADE_PX: (i32, i32) = (24, 160);
++const FADE_PX: (i32, i32) = (92, 400);
+ const SHADES: usize = 16;
+ /// Steps of a line's soft edge.
+ const COVER: usize = 8;
+@@ -111,8 +111,8 @@
+ }
+ 
+ /// The shade at a distance of `d` half cells: 0 none .. SHADES - 1 full.
+-const SHADE_AT: [u8; 41] = {
+-    let mut t = [0u8; 41];
++const SHADE_AT: [u8; 101] = {
++    let mut t = [0u8; 101];
+     let (near, far) = FADE_PX;
+     let mut d = 0;
+     while d < t.len() {
 @@ -148,15 +148,7 @@
      /// Seeds the car and the route ahead, then spreads: a two-pass chamfer distance, 2 a cell straight and 3
      /// diagonally.
@@ -869,7 +1118,7 @@
          if m.route_len >= 2 {
              let from = (m.state.progress as usize).clamp(1, m.route_len) - 1;
              stretches(m.route[from..m.route_len].iter().map(|p| lens.to(*p)), 0, |a, b| {
-@@ -168,6 +160,43 @@
+@@ -168,6 +160,44 @@
                  }
              });
          }
@@ -888,6 +1137,7 @@
 +        self.seed((CAR.0 * SUB, CAR.1 * SUB));
 +    }
 +
++    pub fn invalidate(&mut self) { self.ramp[0][SHADES - 1][COVER] = 0; }
 +    pub fn free_drive(&mut self) {
 +        if self.ramp[0][SHADES - 1][COVER] == 0 {
 +            self.reset([crate::view::ROAD_MINOR,crate::view::ROAD_MAJOR]);
@@ -896,14 +1146,14 @@
 +    }
 +
 +    pub fn street(&self,s:&mut Screen,a:Pt,b:Pt,major:bool)->bool {
-+        let w=if major {5} else {3};
++        let w=if major {9} else {5};
 +        let mut visible=false;
 +        stretches([a,b].into_iter(),w,|p,q|band(s,p,q,w,|x,y|self.at(major,x,y)));
 +        let mut p=a;
 +        let mut q=b;
 +        p.0-=CAR.0*SUB;p.1-=CAR.1*SUB;
 +        q.0-=CAR.0*SUB;q.1-=CAR.1*SUB;
-+        if let Some((p,q))=clip(p,q,-150*SUB,150*SUB) {
++        if let Some((p,q))=clip(p,q,-230*SUB,230*SUB) {
 +            visible=self.at(major,(p.0+q.0)/32+CAR.0,(p.1+q.1)/32+CAR.1).is_some();
 +        }
 +        visible
@@ -913,6 +1163,28 @@
          // no distance passes 250 + 3, so plain sums do
          for y in 1..=CELLS {
              let (above, row) = self.d[(y - 1) * ROW..(y + 1) * ROW].split_at_mut(ROW);
+@@ -202,8 +232,19 @@
+ pub fn roads(s: &mut Screen, m: &Model, fade: &Fade, lens: &Lens) {
+     let r = m.roads();
+     for l in &r.lines[..r.n_lines] {
+-        let w = if l.major { 5 } else { 3 };
+-        stretches(r.line(l).map(|p| lens.to(p)), w, |a, b| band(s, a, b, w, |x, y| fade.at(l.major, x, y)));
++        let w = if l.major { 9 } else { 5 };
++        stretches(r.line(l).map(|p| lens.to(p)), w, |a, b| {
++            band(s, a, b, w, |x, y| fade.at(l.major, x, y));
++            if l.arrow {
++                let (i,j)=(b.0-a.0,b.1-a.1);
++                let len=isqrt(i*i+j*j);
++                let (x,y)=((a.0+b.0)/2,(a.1+b.1)/2);
++                if len>44*SUB && (136*SUB..364*SUB).contains(&y) && (20*SUB..446*SUB).contains(&x) {
++                    let arm=|n:i32|(x+(-i*4+j*5*n)*SUB/len,y+(-j*4-i*5*n)*SUB/len);
++                    route(s,[arm(1),(x+i*4*SUB/len,y+j*4*SUB/len),arm(-1)].into_iter(),2,Rgb(183,208,222));
++                }
++            }
++        });
+     }
+ }
+ 
 --- /dev/null
 +++ b/ui/drive_fonts.rs
 @@ -0,0 +1,395 @@
@@ -1313,7 +1585,7 @@
 +};
 --- /dev/null
 +++ b/VelaNav/src/offline.rs
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,249 @@
 +// OrbitRide map files. A verified alternate bank is committed by writing its small index last.
 +use cmf_wp2_app::Api;
 +use crate::{map::Fade,screen::Screen,view};
@@ -1462,24 +1734,30 @@
 +        if self.busy(){view::notice(s,"Saving map","Keep Ride open");return}
 +        if !self.available(){view::notice(s,"No offline map","Send from Studio");return}
 +        if self.failed{view::notice(s,"GPS unavailable","Tap to retry");return}
++        let found=self.backdrop(s,fade,zoom,self.pos,self.heading);
++        let label=if self.pos.is_none(){"Finding GPS"}else if !found{"No streets"}else{"Offline"};
++        view::offline(s,true,self.pos.is_some(),self.speed,"",label,if self.hold{"Hold on"}else{"Hold off"});
++    }
++    pub fn backdrop(&self,s:&mut Screen,fade:&mut Fade,zoom:usize,pos:Option<Point>,heading:Point)->bool{
++        if !self.loaded || self.busy(){return false}
 +        let mut found=false;
-+        if let Some((lon,lat))=self.pos{
++        if let Some((lon,lat))=pos{
 +            let z=32*view::ZOOMS[zoom];
 +            if self.len[1]>0{
 +                let b=&self.data[SIZE..SIZE+self.len[1]];
 +                let x=((lon as i64-word(&b[4..])as i64)*word(&b[8..])as i64/180000000)as i32;
 +                let y=((lat as i64-word(b)as i64)/180)as i32;
 +                if x.abs().max(y.abs())<=short(&b[14..])as i32/4{
-+                    found=area(s,(x,y),self.heading,z,fade,&b[16..]);
++                    found=area(s,(x,y),heading,z,fade,&b[16..]);
 +                }
 +            }
 +            if !found && self.len[0]>0{
-+                found=country(s,(lon/180-3888889,(lat/180)+111111),self.heading,z,fade,&self.data[..self.len[0]]);
++                found=country(s,(lon/180-3888889,(lat/180)+111111),heading,z,fade,&self.data[..self.len[0]]);
 +            }
 +        }
-+        let label=if self.pos.is_none(){"Finding GPS"}else if !found{"No streets"}else{"Offline"};
-+        view::offline(s,true,self.pos.is_some(),self.speed,"",label,if self.hold{"Hold on"}else{"Hold off"});
++        found
 +    }
++
 +}
 +use crate::{map,screen};
 +fn area(s:&mut screen::Screen,(cx,cy):Point,(east,north):Point,z:i32,fade:&mut Fade,data:&[u8])->bool{

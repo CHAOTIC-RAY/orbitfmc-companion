@@ -1,4 +1,4 @@
-**[Studio 0.12.0 · OrbitRide 9 with automatic offline maps](Studio11.md)**
+**[Studio 0.13.0 · OrbitRide 10 with automatic offline maps](Studio11.md)**
 
 The instructions below describe the original 0.10.0 integration.
 
